@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Database } from 'lucide-react';
+import { Database, X } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatters';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
@@ -19,7 +19,8 @@ export function PostForumModal({ onSubmit, onClose }) {
           e.preventDefault();
           onSubmit({
             author_name: '自由行探索者',
-            author_avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+            author_avatar:
+              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
             author_role: 'traveler',
             linked_guide_id: null,
             city,
@@ -31,7 +32,13 @@ export function PostForumModal({ onSubmit, onClose }) {
         }}
         className="space-y-4"
       >
-        <InputField label="文章标题" required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="输入攻略或游记标题..." />
+        <InputField
+          label="文章标题"
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="输入攻略或游记标题..."
+        />
         <div className="grid grid-cols-2 gap-4">
           <InputField label="关联城市" value={city} onChange={(e) => setCity(e.target.value)} />
           <SelectField
@@ -45,8 +52,17 @@ export function PostForumModal({ onSubmit, onClose }) {
             ]}
           />
         </div>
-        <TextareaField label="正文内容" rows={4} required value={content} onChange={(e) => setContent(e.target.value)} />
-        <Button type="submit" size="lg" className="w-full">立即发布</Button>
+        <TextareaField
+          label="正文内容"
+          rows={4}
+          required
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="分享你的旅行经验或向当地地陪提问..."
+        />
+        <Button type="submit" size="lg" className="w-full">
+          立即发布
+        </Button>
       </form>
     </Modal>
   );
@@ -60,10 +76,10 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
 
   return (
     <Modal
-      title={isGuide ? '我接过的所有托管订单' : '我的资金托管订单'}
+      title={isGuide ? `我的接单记录 (${user.guide_code || '认证地陪'})` : '我的资金托管订单'}
       subtitle={
         isGuide
-          ? '地陪仅可查看接单状态，订单完成后由旅客端进行服务评分与资金解冻'
+          ? '此处展示关联您专属地陪编号的所有历史与进行中接单'
           : '行程结束后确认并评分，低分评价将实时触发地陪信用降权机制'
       }
       maxWidth="max-w-xl"
@@ -71,7 +87,7 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
     >
       <div className="space-y-4">
         {visibleBookings.length === 0 ? (
-          <p className="text-center text-sm text-slate-400 py-8">暂无相关订单</p>
+          <p className="text-center text-sm text-slate-400 py-8">暂无相关订单记录</p>
         ) : (
           visibleBookings.map((ord) => (
             <div key={ord.id} className="p-4 rounded-2xl border border-teal-100 bg-sky-50/30">
@@ -80,12 +96,16 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                   <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
                   <h4 className="font-bold text-sm text-slate-900 mt-0.5">
                     {isGuide
-                      ? `${ord.city}行程 · 旅客：${ord.traveler_name || '自由行旅客'}`
+                      ? `${ord.city}地陪接单 · 预约旅客：${ord.traveler_name || '自由行旅客'}`
                       : `${ord.city}地陪服务 · ${ord.guide_name}`}
                   </h4>
                 </div>
-                <Badge tone={ord.status === 'escrow_held' ? 'amber' : 'emerald'}>
-                  {ord.status === 'escrow_held' ? '资金平台托管中' : '已完成并结算'}
+                <Badge tone={ord.status === 'escrow_held' ? 'amber' : ord.status === 'in_progress' ? 'sky' : 'emerald'}>
+                  {ord.status === 'escrow_held'
+                    ? '资金平台托管中'
+                    : ord.status === 'in_progress'
+                    ? '服务进行中'
+                    : '已完成并结算'}
                 </Badge>
               </div>
               <p className="text-xs text-slate-600 mb-3">
@@ -93,11 +113,12 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                 <strong className="text-teal-700 ml-1">{formatCurrency(ord.total_amount)}</strong>
               </p>
 
-              {ord.status === 'escrow_held' ? (
+              {ord.status !== 'completed' ? (
                 isGuide ? (
-                  <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-500">
-                    <span>行程结束后由旅客端确认并评分</span>
-                    <Badge tone="slate">仅旅客可评分</Badge>
+                  <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
+                    {ord.status === 'escrow_held'
+                      ? '待到约定日期在个人主页签到出发，行程结束由旅客确认评分后结算。'
+                      : '行程服务进行中，完成后由预约旅客确认并评价。'}
                   </div>
                 ) : (
                   <div className="pt-3 border-t border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -106,12 +127,7 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                       <Button size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 5)}>
                         满意 (5.0分)
                       </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}
-                        title="演示低于4.0分自动限制接单"
-                      >
+                      <Button variant="danger" size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}>
                         差评 (1.0分)
                       </Button>
                     </div>
@@ -119,8 +135,8 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                 )
               ) : (
                 <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
-                  {isGuide ? '旅客评价：' : '已提交评价：'}
-                  <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong> (已同步更新地陪权重)
+                  {isGuide ? '旅客评分：' : '已提交评价：'}
+                  <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>（资金已结算）
                 </div>
               )}
             </div>
@@ -133,11 +149,26 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
 
 export function SupabaseInspectorDrawer({ onClose }) {
   const tables = [
-    { name: 'guides', desc: '兼职地陪服务名片表', columns: 'id, user_id, full_name, city, country, rating, review_count, daily_rate, has_car, vehicle_model, languages[], tags[], status' },
-    { name: 'bookings', desc: '资金托管订单与评分表', columns: 'id, traveler_id, guide_id, start_date, days, total_amount, status (escrow_held | completed), rating_given' },
-    { name: 'bounties & bounty_bids', desc: 'C2B 游客悬赏与抢单报价表', columns: 'id, traveler_id, title, city, travel_dates, budget, requirements, status | bid_id, bounty_id, guide_id, proposed_price, pitch' },
-    { name: 'forum_posts & post_comments', desc: '互动社区游记与地陪导流表', columns: 'id, author_id, author_role, linked_guide_id, city, category, title, content, likes_count' },
-    { name: 'official_destinations', desc: '官方全球目的地百科表', columns: 'id, city, country, best_months[], season_summary, festivals (jsonb), essential_tips' }
+    {
+      name: 'profiles & guides',
+      desc: '用户档案（含 linked_guide_id 与唯一地陪编号）',
+      columns: 'id, email, name, role, guide_code, linked_guide_id, bank_name, bank_card_number, id_number, residency_type'
+    },
+    {
+      name: 'bookings',
+      desc: '资金托管订单与评分表',
+      columns: 'id, traveler_id, guide_id, start_date, days, total_amount, status (escrow_held | in_progress | completed), rating_given'
+    },
+    {
+      name: 'bounties & bounty_bids',
+      desc: 'C2B 游客悬赏与地陪抢单报价表',
+      columns: 'id, traveler_id, title, city, travel_dates, budget, requirements, status'
+    },
+    {
+      name: 'forum_posts & post_comments',
+      desc: '互动社区游记与地陪导流表',
+      columns: 'id, author_id, author_role, linked_guide_id, city, category, title, content, likes_count'
+    }
   ];
 
   return (
@@ -151,20 +182,16 @@ export function SupabaseInspectorDrawer({ onClose }) {
               </div>
               <div>
                 <h3 className="font-bold text-base text-slate-900">Supabase 后端接口与 Schema 检视</h3>
-                <p className="text-[11px] text-slate-500">已按业务领域拆分为独立 Service 仓库</p>
+                <p className="text-[11px] text-slate-500">已接入真实 Supabase Auth 与 profiles.linked_guide_id 同步</p>
               </div>
             </div>
-            <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500">
+            <button
+              onClick={onClose}
+              className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
-
-          <div className="mt-5 p-4 rounded-2xl bg-sky-50/80 border border-sky-200/80 text-xs text-slate-700 space-y-2">
-            <p className="font-bold text-sky-900">分层接入指引：</p>
-            <p>1. 在 <code className="bg-white px-1.5 py-0.5 rounded border">src/config/supabase.js</code> 取消注释初始化客户端。</p>
-            <p>2. 分别在 <code className="bg-white px-1.5 py-0.5 rounded border">src/services/</code> 下的各个领域服务文件中替换 TODO 注释即可。</p>
-          </div>
-
           <div className="mt-6 space-y-3">
             <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">建议创建的 Supabase 数据表</h4>
             {tables.map((tbl) => (
@@ -178,8 +205,9 @@ export function SupabaseInspectorDrawer({ onClose }) {
             ))}
           </div>
         </div>
-
-        <Button variant="dark" onClick={onClose} className="mt-6 w-full py-2.5">关闭检视器</Button>
+        <Button variant="dark" size="lg" onClick={onClose} className="mt-6 w-full">
+          关闭检视器
+        </Button>
       </div>
     </div>
   );

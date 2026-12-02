@@ -7,6 +7,7 @@ import Badge from '../components/ui/Badge';
 import SearchInput from '../components/ui/SearchInput';
 
 export default function ForumView({
+  user,
   posts,
   guides,
   viewedPostIds = [],
@@ -16,10 +17,12 @@ export default function ForumView({
   onAddComment,
   onSelectGuide,
   onOpenUserProfile,
-  onOpenBecomeGuide
+  onOpenBecomeGuide,
+  onGoToProfile
 }) {
   const { t } = useTranslation();
   const [keyword, setKeyword] = useState('');
+  const isGuide = user?.role === 'guide';
 
   const filteredPosts = useMemo(
     () => filterPostsByKeyword(posts, keyword),
@@ -188,8 +191,19 @@ export default function ForumView({
         </div>
         <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-3xl p-6 border border-teal-200/70">
           <h3 className="font-bold text-sm text-slate-900 mb-2">内容即服务名片</h3>
-          <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
-          <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">立即入驻兼职地陪</Button>
+          {isGuide ? (
+            <>
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">
+                您已是认证地陪（<span className="font-mono font-bold text-teal-700">{user.guide_code}</span>），发布的本地攻略将自动挂载“预约带玩”名片转化订单。
+              </p>
+              <Button variant="soft" onClick={onGoToProfile} className="w-full">管理我的地陪主页</Button>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
+              <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">立即入驻兼职地陪</Button>
+            </>
+          )}
         </div>
       </div>
     </section>

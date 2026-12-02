@@ -80,17 +80,29 @@ export default function UtilityBar({
       >
         <Receipt className="w-4 h-4 text-sky-600" />
         {bookingsCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-teal-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+          <span className="absolute -top-1 -right-1 bg-teal-500 text-white text-[10px] font-bold px-1.5 rounded-full leading-4">
             {bookingsCount}
           </span>
         )}
       </button>
 
-      {/* 成为地陪按钮 */}
-      <Button variant="primary" size="sm" onClick={onOpenBecomeGuide} className="whitespace-nowrap shrink-0">
-        <UserPlus className="w-3.5 h-3.5" />
-        <span className="hidden md:inline">{t('btnBecomeGuide')}</span>
-      </Button>
+      {/* 成为地陪按钮（地陪登录后不再显示“成为地陪”，仅显示专属唯一地陪编号） */}
+      {user?.role === 'guide' ? (
+        <Button
+          variant="soft"
+          size="sm"
+          onClick={onAvatarClick}
+          className="whitespace-nowrap shrink-0 font-mono"
+          title="您已是认证兼职地陪，点击查看地陪工作台"
+        >
+          <span>🏅 {user.guide_code || '认证地陪'}</span>
+        </Button>
+      ) : (
+        <Button variant="primary" size="sm" onClick={onOpenBecomeGuide} className="whitespace-nowrap shrink-0">
+          <UserPlus className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">{t('btnBecomeGuide')}</span>
+        </Button>
+      )}
 
       <div className="h-5 w-px bg-teal-100 mx-0.5 hidden sm:block" />
 

@@ -8,8 +8,16 @@ export function useBookings(notify, onGuideUpdated) {
   const createBooking = async (bookingData) => {
     const created = await bookingService.create(bookingData);
     setBookings((prev) => [created, ...prev]);
-    notify(`预约成功！$${created.total_amount} 已存入平台资金托管账户。`, 'success');
+    notify(`预约成功！$${created.total_amount} 已从绑定银行卡扣款并存入平台托管账户。`, 'success');
     return created;
+  };
+
+  const startOrderService = async (orderId) => {
+    const updated = await bookingService.startService(orderId);
+    if (updated) {
+      setBookings((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      notify(`订单 ${orderId} 已开始服务，状态变更为【正在进行】！`, 'success');
+    }
   };
 
   const rateOrder = async (orderId, guideId, score) => {
@@ -24,5 +32,5 @@ export function useBookings(notify, onGuideUpdated) {
     }
   };
 
-  return { bookings, createBooking, rateOrder };
+  return { bookings, createBooking, startOrderService, rateOrder };
 }

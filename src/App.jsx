@@ -50,7 +50,6 @@ function AppContent() {
     login,
     register,
     logout,
-    switchDemoRole,
     viewedPostIds,
     recordPostView,
     contactedGuideIds,
@@ -58,6 +57,8 @@ function AppContent() {
     recordContactGuide,
     recordContactUser,
     withdrawBalance,
+    bindBankCard,
+    upgradeToGuide,
     updateUserProfile
   } = useAuth(notify);
 
@@ -68,10 +69,9 @@ function AppContent() {
     updateFilter,
     resetFilters,
     filteredGuides,
-    registerGuide,
     syncUpdatedGuide
   } = useGuides(notify);
-  const { bookings, createBooking, rateOrder } = useBookings(notify, syncUpdatedGuide);
+  const { bookings, createBooking, startOrderService, rateOrder } = useBookings(notify, syncUpdatedGuide);
   const {
     bounties,
     setBounties,
@@ -222,11 +222,13 @@ function AppContent() {
         {/* 侧边栏导航模式（桌面/平板） */}
         {navLayout === 'sidebar' && (
           <Sidebar
+            user={user}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             collapsed={sidebarCollapsed}
             setCollapsed={setSidebarCollapsed}
             onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+            onGoToProfile={() => setActiveTab('profile')}
           />
         )}
 
@@ -270,6 +272,7 @@ function AppContent() {
                 )}
                 {activeTab === 'forum' && (
                   <ForumView
+                    user={user}
                     posts={posts}
                     guides={guides}
                     viewedPostIds={viewedPostIds}
@@ -280,6 +283,7 @@ function AppContent() {
                     onSelectGuide={handleSelectGuide}
                     onOpenUserProfile={handleOpenUserProfile}
                     onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onGoToProfile={() => setActiveTab('profile')}
                   />
                 )}
                 {activeTab === 'wiki' && (
@@ -302,12 +306,14 @@ function AppContent() {
                     contactedGuideIds={contactedGuideIds}
                     contactedTravelers={contactedTravelers}
                     chatLogs={chatLogs}
+                    onStartOrderService={startOrderService}
                     onRateOrder={rateOrder}
                     onSelectGuide={handleSelectGuide}
                     onStartDirectChat={handleStartDirectChat}
                     onOpenUserProfile={handleOpenUserProfile}
                     onGoToForum={() => setActiveTab('forum')}
-                    onSwitchRole={switchDemoRole}
+                    onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onBindBankCard={bindBankCard}
                     onWithdraw={withdrawBalance}
                     onUpdateProfile={(updates) => updateUserProfile(updates, syncUpdatedGuide)}
                     onLogout={async () => {
@@ -363,9 +369,15 @@ function AppContent() {
 
       {selectedGuideModal && (
         <GuideInteractionModal
+          user={user}
           guide={selectedGuideModal.guide}
           initialMode={selectedGuideModal.mode}
           messages={chatLogs[selectedGuideModal.guide.id] || []}
+          onBindBankCard={bindBankCard}
+          onRequireLogin={() => {
+            setSelectedGuideModal(null);
+            setShowAuthModal(true);
+          }}
           onSendMessage={(text) => {
             const gid = selectedGuideModal.guide.id;
             recordContactGuide(gid);
@@ -391,10 +403,19 @@ function AppContent() {
 
       {showBecomeGuideModal && (
         <BecomeGuideModal
-          onSubmit={async (data) => {
-            await registerGuide(data);
+          user={user}
+          onRequireLogin={() => {
             setShowBecomeGuideModal(false);
-            setActiveTab('guides');
+            setShowAuthModal(true);
+          }}
+          onUpgradeToGuide={(payload) =>
+            upgradeToGuide(payload, (createdGuide) => {
+              setGuides((prev) => [createdGuide, ...prev]);
+            })
+          }
+          onFinishUpgrade={() => {
+            setShowBecomeGuideModal(false);
+            setActiveTab('profile');
           }}
           onClose={() => setShowBecomeGuideModal(false)}
         />

@@ -39,14 +39,17 @@ export function useCommunity(notify) {
     );
   };
 
-  const addPostComment = (postId, content) => {
-    if (!content.trim()) return;
+  const addPostComment = (postId, text) => {
+    if (!text.trim()) return;
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
           ? {
               ...p,
-              comments: [...p.comments, { id: `c-${Date.now()}`, user_name: '我 (当前用户)', content }]
+              comments: [
+                ...p.comments,
+                { id: `c-${Date.now()}`, user_name: '我 (当前用户)', content: text }
+              ]
             }
           : p
       )

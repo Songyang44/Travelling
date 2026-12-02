@@ -1,17 +1,20 @@
 import React from 'react';
-import { Compass, ChevronRight, ChevronLeft, UserPlus } from 'lucide-react';
+import { Compass, ChevronRight, ChevronLeft, UserPlus, Award } from 'lucide-react';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { NAV_ITEMS } from '../../constants/options';
 import Button from '../ui/Button';
 
 export default function Sidebar({
+  user,
   activeTab,
   setActiveTab,
   collapsed,
   setCollapsed,
-  onOpenBecomeGuide
+  onOpenBecomeGuide,
+  onGoToProfile
 }) {
   const { t } = useTranslation();
+  const isGuide = user?.role === 'guide';
 
   return (
     <aside
@@ -66,7 +69,19 @@ export default function Sidebar({
       </div>
 
       <div className="p-3 border-t border-teal-50">
-        {!collapsed ? (
+        {isGuide ? (
+          !collapsed ? (
+            <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-2xl p-3.5 border border-teal-200/80">
+              <p className="text-xs font-bold text-teal-900 mb-1">🏅 认证兼职地陪</p>
+              <p className="text-[11px] font-mono text-teal-700 mb-3">编号：{user.guide_code}</p>
+              <Button variant="soft" onClick={onGoToProfile} className="w-full">进入地陪工作台</Button>
+            </div>
+          ) : (
+            <Button variant="soft" onClick={onGoToProfile} className="w-full" title="进入地陪工作台">
+              <Award className="w-4 h-4" />
+            </Button>
+          )
+        ) : !collapsed ? (
           <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-2xl p-3.5 border border-teal-100">
             <p className="text-xs font-bold text-slate-800 mb-1">闲暇时间赚取收益</p>
             <p className="text-[11px] text-slate-500 mb-3">上传本地生活技能，开启兼职接单。</p>

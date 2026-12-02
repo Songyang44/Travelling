@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { authService } from '../services/authService';
 import { guideService } from '../services/guideService';
 
@@ -11,9 +11,30 @@ export function useAuth(notify) {
   // 联系过的非地陪普通用户列表（如帖子评论者、悬赏旅客等）
   const [contactedTravelers, setContactedTravelers] = useState([]);
 
+  // 页面刷新时自动恢复 Supabase 登录态，并订阅会话变化
+  useEffect(() => {
+    let mounted = true;
+    authService.getCurrentUser().then((sessionUser) => {
+      if (mounted && sessionUser) {
+        setUser(sessionUser);
+      }
+    });
+
+    const unsubscribe = authService.onAuthStateChange((nextUser) => {
+      if (mounted) {
+        setUser(nextUser);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
   const login = useCallback(
-    async ({ email, role, guideCode }) => {
-      const loggedInUser = await authService.login({ email, role, guideCode });
+    async ({ email, password, role, guideCode }) => {
+      const loggedInUser = await authService.login({ email, password, role, guideCode });
       setUser(loggedInUser);
       notify(`登录成功！欢迎回来，${loggedInUser.name}`, 'success');
       return loggedInUser;
@@ -22,14 +43,28 @@ export function useAuth(notify) {
   );
 
   const register = useCallback(
-    async ({ email, name, role, city }, onGuideCreated) => {
-      const { user: createdUser, createdGuide } = await authService.register({ email, name, role, city });
-      setUser(createdUser);
+    async ({ email, password, name, role, city }, onGuideCreated) => {
+      const { user: createdUser, createdGuide } = await authService.register({
+        email,
+        password,
+        name,
+        role,
+        city
+      });
+
+      // 如果不需要邮箱激活（直接拿到了 session），立即设为已登录状态
+      if (!createdUser.needsEmailConfirm) {
+        setUser(createdUser);
+      }
+
       if (createdGuide && onGuideCreated) {
         onGuideCreated(createdGuide);
       }
+
       if (createdUser.role === 'guide') {
-        notify(`地陪注册成功！您的专属唯一编号为：${createdUser.guide_code}（请妥善保存用于登录）`, 'success');
+        notify(`地陪注册成功！您的专属唯一编号为：${createdUser.guide_code}`, 'success');
+      } else if (createdUser.needsEmailConfirm) {
+        notify('注册成功！请前往邮箱点击验证链接后再登录。', 'info');
       } else {
         notify(`注册成功！欢迎加入自由行，${createdUser.name}`, 'success');
       }
@@ -77,6 +112,10 @@ export function useAuth(notify) {
 
   const withdrawBalance = useCallback(() => {
     if (!user || user.role !== 'guide' || !user.account?.available_balance) return;
+    if (!user.bank_card) {
+      notify('请先绑定收款银行卡后再申请提现！', 'warning');
+      return;
+    }
     const amt = user.account.available_balance;
     setUser((prev) => ({
       ...prev,
@@ -95,8 +134,45 @@ export function useAuth(notify) {
         ]
       }
     }));
-    notify(`已发起 $${amt} USD 提现申请，预计 1-2 个工作日到账！`, 'success');
+    notify(`已发起 $${amt} USD 提现至银行卡，预计 1-2 个工作日到账！`, 'success');
   }, [user, notify]);
+
+  const bindBankCard = useCallback(
+    async (cardPayload) => {
+      if (!user) return;
+      const { bankCard, payoutLabel } = await authService.bindBankCard(user, cardPayload);
+      setUser((prev) => ({
+        ...prev,
+        bank_card: bankCard,
+        account: prev.account
+          ? { ...prev.account, payout_method: payoutLabel }
+          : prev.account
+      }));
+      notify(`银行卡【${payoutLabel}】已成功绑定！`, 'success');
+      return bankCard;
+    },
+    [user, notify]
+  );
+
+  const upgradeToGuide = useCallback(
+    async (verificationPayload, onGuideCreated) => {
+      if (!user) return;
+      const { upgradedUser, createdGuide } = await authService.upgradeTravelerToGuide(
+        user,
+        verificationPayload
+      );
+      setUser(upgradedUser);
+      if (createdGuide && onGuideCreated) {
+        onGuideCreated(createdGuide);
+      }
+      notify(
+        `恭喜您通过严格认证升级为地陪！专属唯一编号：${upgradedUser.guide_code}`,
+        'success'
+      );
+      return upgradedUser;
+    },
+    [user, notify]
+  );
 
   const updateUserProfile = useCallback(
     async (updates, onGuideSynced) => {
@@ -141,6 +217,8 @@ export function useAuth(notify) {
     recordContactGuide,
     recordContactUser,
     withdrawBalance,
+    bindBankCard,
+    upgradeToGuide,
     updateUserProfile
   };
 }

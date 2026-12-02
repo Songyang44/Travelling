@@ -1,29 +1,28 @@
 import React, { useState } from 'react';
-import { User, Briefcase, KeyRound, AlertCircle, CheckCircle2, Copy } from 'lucide-react';
+import { Compass, UserCheck, ShieldCheck, KeyRound, CheckCircle2, Copy, AlertCircle, Database } from 'lucide-react';
 import { CITY_OPTIONS } from '../../constants/options';
+import { isSupabaseConfigured } from '../../config/supabase';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import { InputField, SelectField } from '../ui/FormField';
 
 export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClose }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
-  const [role, setRole] = useState('traveler');
+  const [role, setRole] = useState('traveler'); // 'traveler' | 'guide'
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('traveler@travelcompanion.demo');
   const [password, setPassword] = useState('123456');
-  const [name, setName] = useState('');
-  const [city, setCity] = useState('奥克兰');
   const [guideCode, setGuideCode] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
+  const [city, setCity] = useState('奥克兰');
   const [submitting, setSubmitting] = useState(false);
-
-  // 新注册地陪成功后展示专属编号卡片
-  const [issuedGuideUser, setIssuedGuideUser] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [registeredGuideInfo, setRegisteredGuideInfo] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  const handleRoleChange = (nextRole) => {
+  const handleSelectRole = (nextRole) => {
     setRole(nextRole);
     setErrorMsg('');
-    if (authMode === 'login') {
+    if (authMode === 'login' && !isSupabaseConfigured) {
       if (nextRole === 'guide') {
         setEmail('guide@travelcompanion.demo');
         setGuideCode('GD-2026-0101');
@@ -31,19 +30,21 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         setEmail('traveler@travelcompanion.demo');
         setGuideCode('');
       }
+    } else if (authMode === 'login') {
+      setGuideCode('');
     }
   };
 
-  const handleModeChange = (nextMode) => {
+  const handleSwitchMode = (nextMode) => {
     setAuthMode(nextMode);
     setErrorMsg('');
+    setRegisteredGuideInfo(null);
     if (nextMode === 'register') {
-      setEmail('');
       setName('');
-      setGuideCode('');
+      setEmail('');
+      setPassword('');
     } else {
-      setEmail(role === 'guide' ? 'guide@travelcompanion.demo' : 'traveler@travelcompanion.demo');
-      setGuideCode(role === 'guide' ? 'GD-2026-0101' : '');
+      handleSelectRole(role);
     }
   };
 
@@ -53,11 +54,14 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
     setSubmitting(true);
     try {
       if (authMode === 'login') {
-        await onLogin({ email, role, guideCode });
+        await onLogin({ email, password, role, guideCode });
       } else {
-        const createdUser = await onRegister({ email, name, role, city });
-        if (createdUser?.role === 'guide') {
-          setIssuedGuideUser(createdUser);
+        const createdUser = await onRegister({ email, password, name, role, city });
+        if (createdUser.role === 'guide') {
+          setRegisteredGuideInfo(createdUser);
+        } else if (createdUser.needsEmailConfirm) {
+          setAuthMode('login');
+          setErrorMsg('注册成功！请先前往您的邮箱点击确认链接，然后在此输入密码登录。');
         } else {
           onFinishRegister();
         }
@@ -69,12 +73,11 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
     }
   };
 
-  // 注册为地陪成功后的专属编号颁发提示页
-  if (issuedGuideUser) {
+  if (registeredGuideInfo) {
     return (
       <Modal
-        title="地陪注册成功！"
-        subtitle="系统已为您颁发全站唯一的专属地陪编号"
+        title="兼职地陪注册成功！"
+        subtitle="请务必保存您的全站唯一地陪编号，用于后续登录验证"
         maxWidth="max-w-md"
         onClose={onFinishRegister}
       >
@@ -84,15 +87,15 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           </div>
 
           <div className="p-4 rounded-2xl bg-gradient-to-br from-teal-50 to-sky-50 border border-teal-200">
-            <p className="text-xs text-slate-500 mb-1">您的专属唯一地陪编号（请务必牢记）</p>
+            <p className="text-xs text-slate-500 mb-1">您的专属唯一地陪编号</p>
             <div className="flex items-center justify-center gap-2">
               <span className="text-2xl font-mono font-bold tracking-wider text-teal-700">
-                {issuedGuideUser.guide_code}
+                {registeredGuideInfo.guide_code}
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard?.writeText(issuedGuideUser.guide_code);
+                  navigator.clipboard?.writeText(registeredGuideInfo.guide_code);
                   setCopied(true);
                 }}
                 className="p-1.5 rounded-lg bg-white hover:bg-teal-100 text-teal-700 border border-teal-200 transition"
@@ -104,12 +107,12 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
             {copied && <p className="text-[11px] text-emerald-600 mt-1 font-medium">已复制到剪贴板！</p>}
           </div>
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            今后每次以<strong>认证地陪</strong>身份登录时，都必须输入此编号进行身份核验。您也可以在「我的」主页顶部随时查看该编号。
+          <p className="text-xs text-slate-500 leading-relaxed">
+            以后每次以地陪身份登录时，除了输入邮箱和密码外，<strong>必须输入此唯一地陪编号</strong>进行身份关联校验。
           </p>
 
           <Button size="lg" className="w-full" onClick={onFinishRegister}>
-            我已记下编号，进入地陪主页
+            进入我的地陪主页
           </Button>
         </div>
       </Modal>
@@ -117,17 +120,28 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
   }
 
   return (
-    <Modal
-      title={authMode === 'login' ? '登录自由行账号' : '注册自由行新账号'}
-      subtitle="已预留 Supabase Auth 与地陪编号唯一校验接口"
-      maxWidth="max-w-md"
-      onClose={onClose}
-    >
-      {/* 登录 / 注册 顶部切换栏 */}
-      <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl mb-5">
+    <Modal maxWidth="max-w-md" onClose={onClose}>
+      <div className="text-center -mt-2 mb-4">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-400 to-sky-500 text-white flex items-center justify-center mx-auto mb-3 shadow-md shadow-teal-500/20">
+          <Compass className="w-6 h-6" />
+        </div>
+        <h3 className="text-xl font-bold text-slate-900">
+          {authMode === 'login' ? '登录 自由行 TravelCompanion' : '注册 自由行 新账号'}
+        </h3>
+        <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
+          <Database className={`w-3 h-3 ${isSupabaseConfigured ? 'text-emerald-500' : 'text-amber-500'}`} />
+          <span>
+            {isSupabaseConfigured
+              ? 'Supabase Auth 实时云端连接已激活'
+              : '当前为本地演示模式（配置 .env.local 后自动连云端）'}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl mb-4">
         <button
           type="button"
-          onClick={() => handleModeChange('login')}
+          onClick={() => handleSwitchMode('login')}
           className={`py-2 rounded-xl text-xs font-bold transition ${
             authMode === 'login' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -136,7 +150,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </button>
         <button
           type="button"
-          onClick={() => handleModeChange('register')}
+          onClick={() => handleSwitchMode('register')}
           className={`py-2 rounded-xl text-xs font-bold transition ${
             authMode === 'register' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -145,36 +159,29 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </button>
       </div>
 
-      {/* 身份选择 */}
-      <div className="grid grid-cols-2 gap-3 mb-5">
+      <div className="grid grid-cols-2 gap-2.5 mb-4">
         <button
           type="button"
-          onClick={() => handleRoleChange('traveler')}
+          onClick={() => handleSelectRole('traveler')}
           className={`p-3 rounded-2xl border text-left transition ${
-            role === 'traveler'
-              ? 'bg-sky-50 border-sky-400 text-sky-900 shadow-sm'
-              : 'bg-white border-slate-200 text-slate-600 hover:border-teal-200'
+            role === 'traveler' ? 'bg-sky-50 border-sky-400 text-sky-900 shadow-sm' : 'bg-white border-slate-200 text-slate-600'
           }`}
         >
-          <User className="w-4 h-4 text-sky-500 mb-1" />
+          <UserCheck className={`w-4 h-4 mb-1 ${role === 'traveler' ? 'text-sky-600' : 'text-slate-400'}`} />
           <div className="text-xs font-bold">自由行游客</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">预约地陪 · 订单评价</div>
+          <div className="text-[10px] opacity-75">约地陪 · 发悬赏 · 评价</div>
         </button>
 
         <button
           type="button"
-          onClick={() => handleRoleChange('guide')}
+          onClick={() => handleSelectRole('guide')}
           className={`p-3 rounded-2xl border text-left transition ${
-            role === 'guide'
-              ? 'bg-teal-50 border-teal-400 text-teal-900 shadow-sm'
-              : 'bg-white border-slate-200 text-slate-600 hover:border-teal-200'
+            role === 'guide' ? 'bg-teal-50 border-teal-400 text-teal-900 shadow-sm' : 'bg-white border-slate-200 text-slate-600'
           }`}
         >
-          <Briefcase className="w-4 h-4 text-teal-500 mb-1" />
+          <ShieldCheck className={`w-4 h-4 mb-1 ${role === 'guide' ? 'text-teal-600' : 'text-slate-400'}`} />
           <div className="text-xs font-bold">认证兼职地陪</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {authMode === 'login' ? '需凭专属地陪编号登录' : '注册即颁发唯一编号'}
-          </div>
+          <div className="text-[10px] opacity-75">专属地陪编号 · 接单提现</div>
         </button>
       </div>
 
@@ -185,24 +192,32 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3.5">
         {authMode === 'register' && (
-          <InputField
-            label="您的称呼 / 昵称"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={role === 'guide' ? '例如：Alex 奥克兰地陪' : '例如：旅行小达人'}
-          />
+          <>
+            <InputField
+              label={role === 'guide' ? '地陪对外称呼' : '旅客昵称'}
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={role === 'guide' ? '例如：Leo 林同学' : '例如：旅行小达人'}
+            />
+            <SelectField
+              label={role === 'guide' ? '常驻服务城市' : '常驻城市'}
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              options={CITY_OPTIONS}
+            />
+          </>
         )}
 
         <InputField
-          label="邮箱账号"
+          label="邮箱地址"
           type="email"
           required
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          placeholder="请输入邮箱..."
+          placeholder="请输入邮箱账号"
         />
 
         <InputField
@@ -211,51 +226,42 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           required
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="请输入密码..."
+          placeholder="至少 6 位密码"
         />
 
-        {/* 地陪登录时：强制填写专属地陪编号 */}
         {authMode === 'login' && role === 'guide' && (
-          <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800">
-              <KeyRound className="w-3.5 h-3.5 text-teal-600" />
-              <span>专属地陪编号校验 *</span>
-            </div>
+          <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-1.5">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+              <span>专属地陪编号（必填校验）*</span>
+            </label>
             <input
               type="text"
               required
               value={guideCode}
-              onChange={(e) => setGuideCode(e.target.value)}
-              placeholder="请输入地陪编号，如：GD-2026-0101"
-              className="w-full bg-white border border-teal-200 rounded-xl px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-teal-500"
+              onChange={(e) => setGuideCode(e.target.value.toUpperCase())}
+              placeholder="例如：GD-2026-0101"
+              className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-teal-500"
             />
-            <p className="text-[11px] text-teal-700/80">
-              演示地陪账号：<code className="bg-white px-1 rounded">guide@travelcompanion.demo</code> / 编号：<code className="bg-white px-1 rounded">GD-2026-0101</code>
-            </p>
           </div>
         )}
 
-        {/* 地陪注册时：选择常驻城市并告知编号规则 */}
         {authMode === 'register' && role === 'guide' && (
-          <>
-            <SelectField
-              label="常驻服务城市"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              options={CITY_OPTIONS}
-            />
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
-              注册为地陪后，系统将自动为您分配一个<strong>全站唯一的地陪编号</strong>，今后登录地陪端必须使用该编号验证身份。
-            </div>
-          </>
+          <div className="p-3 rounded-2xl bg-teal-50/70 border border-teal-200 text-[11px] text-teal-800">
+            注册地陪账号后，系统将自动为您生成并绑定全站唯一的 <strong>地陪编号 (GD-2026-XXXX)</strong>。
+          </div>
         )}
 
-        <Button type="submit" size="lg" disabled={submitting} className="w-full">
+        <Button type="submit" size="lg" disabled={submitting} className="w-full mt-1">
           {submitting
             ? '正在处理...'
             : authMode === 'login'
-            ? `登录（${role === 'guide' ? '认证地陪' : '自由行游客'}）`
-            : `立即注册（${role === 'guide' ? '颁发唯一地陪编号' : '自由行游客'}）`}
+            ? role === 'guide'
+              ? '核验地陪编号并登录'
+              : '立即登录'
+            : role === 'guide'
+            ? '注册并生成唯一地陪编号'
+            : '完成注册'}
         </Button>
       </form>
     </Modal>

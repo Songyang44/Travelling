@@ -18,6 +18,16 @@ export const bookingService = {
     return order;
   },
 
+  async startService(orderId) {
+    await delay(180);
+    // TODO: await supabase.from('bookings').update({ status: 'in_progress' }).eq('id', orderId);
+    const order = INITIAL_DB.bookings.find((o) => o.id === orderId);
+    if (order) {
+      order.status = 'in_progress';
+    }
+    return order ? { ...order } : null;
+  },
+
   async completeAndRate(orderId, guideId, score) {
     await delay();
     // TODO: 更新 bookings 表并触发 Supabase Trigger 重算 guides 评分

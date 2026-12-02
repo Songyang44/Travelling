@@ -18,7 +18,7 @@ console.log('🚀 开始生成高复用分层模块化工程...');
 
 const files = {
   // ==========================================================================
-  // LAYER 0: 构建与全局 Tailwind CSS 样式配置 (vite.config.js & src/index.css)
+  // LAYER 0: 构建、全局样式与 Supabase 数据库建表脚本
   // ==========================================================================
   'vite.config.js': `import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -32,10 +32,174 @@ export default defineConfig({
   'src/index.css': `@import "tailwindcss";
 `,
 
+  'supabase/schema.sql': `-- ============================================================================
+-- 自由行 (TravelCompanion) - Supabase 认证与用户档案初始化脚本
+-- 使用方法：复制本文件全部内容 -> 打开 Supabase 控制台 -> SQL Editor -> Run
+-- ============================================================================
+
+-- 1. 用户档案表 (关联 Supabase 内置 auth.users)
+create table if not exists public.profiles (
+  id uuid references auth.users on delete cascade primary key,
+  email text unique not null,
+  name text not null,
+  role text not null default 'traveler' check (role in ('traveler', 'guide')),
+  avatar_url text,
+  city text default '奥克兰',
+  country text default '新西兰',
+  guide_code text unique,
+  linked_guide_id uuid,
+  bank_name text,
+  bank_card_number text,
+  bank_card_holder text,
+  id_number text,
+  residency_type text,
+  created_at timestamptz default now()
+);
+
+-- 兼容已建旧表：自动补齐新增字段
+alter table public.profiles add column if not exists guide_code text unique;
+alter table public.profiles add column if not exists linked_guide_id uuid;
+alter table public.profiles add column if not exists bank_name text;
+alter table public.profiles add column if not exists bank_card_number text;
+alter table public.profiles add column if not exists bank_card_holder text;
+alter table public.profiles add column if not exists id_number text;
+alter table public.profiles add column if not exists residency_type text;
+
+-- 2. 兼职地陪服务名片表
+create table if not exists public.guides (
+  id uuid default gen_random_uuid() primary key,
+  user_id uuid references public.profiles(id) on delete cascade,
+  guide_code text unique not null,
+  full_name text not null,
+  city text not null,
+  country text not null,
+  avatar_url text,
+  rating numeric(2,1) default 5.0,
+  review_count integer default 1,
+  daily_rate integer default 150,
+  has_car boolean default true,
+  vehicle_model text default '私家车 (认证通过)',
+  driver_license text,
+  id_number text,
+  residency_type text,
+  languages text[] default '{"中文", "英语"}',
+  tags text[] default '{"司机兼导游", "资深吃货"}',
+  tagline text,
+  bio text,
+  is_verified boolean default true,
+  status text default 'active',
+  available_balance numeric(10,2) default 0,
+  escrow_pending numeric(10,2) default 0,
+  total_earned numeric(10,2) default 0,
+  payout_method text default '待绑定银行卡',
+  created_at timestamptz default now()
+);
+
+alter table public.guides add column if not exists driver_license text;
+alter table public.guides add column if not exists id_number text;
+alter table public.guides add column if not exists residency_type text;
+alter table public.guides add column if not exists available_balance numeric(10,2) default 0;
+alter table public.guides add column if not exists escrow_pending numeric(10,2) default 0;
+alter table public.guides add column if not exists total_earned numeric(10,2) default 0;
+alter table public.guides add column if not exists payout_method text default '待绑定银行卡';
+
+-- 3. 开启行级安全策略 (RLS)
+alter table public.profiles enable row level security;
+alter table public.guides enable row level security;
+
+-- 允许所有人读取公开档案与地陪列表（便于展示主页与校验地陪编号）
+drop policy if exists "Public profiles are viewable by everyone" on public.profiles;
+create policy "Public profiles are viewable by everyone"
+  on public.profiles for select using (true);
+
+drop policy if exists "Users can insert own profile" on public.profiles;
+create policy "Users can insert own profile"
+  on public.profiles for insert with check (auth.uid() = id);
+
+drop policy if exists "Users can update own profile" on public.profiles;
+create policy "Users can update own profile"
+  on public.profiles for update using (auth.uid() = id);
+
+drop policy if exists "Public guides are viewable by everyone" on public.guides;
+create policy "Public guides are viewable by everyone"
+  on public.guides for select using (true);
+
+drop policy if exists "Guides can update own guide card" on public.guides;
+create policy "Guides can update own guide card"
+  on public.guides for update using (auth.uid() = user_id);
+
+drop policy if exists "Authenticated users can insert guide card" on public.guides;
+create policy "Authenticated users can insert guide card"
+  on public.guides for insert with check (auth.uid() = user_id);
+
+-- 4. 注册触发器：当 auth.users 新增用户时，自动创建 profiles 与 guides 记录
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  v_role text := coalesce(new.raw_user_meta_data->>'role', 'traveler');
+  v_name text := coalesce(new.raw_user_meta_data->>'name', split_part(new.email, '@', 1));
+  v_city text := coalesce(new.raw_user_meta_data->>'city', '奥克兰');
+  v_country text := coalesce(new.raw_user_meta_data->>'country', '新西兰');
+  v_avatar text := coalesce(new.raw_user_meta_data->>'avatar_url', '');
+  v_guide_code text := new.raw_user_meta_data->>'guide_code';
+  v_new_guide_id uuid;
+begin
+  -- 先写入 profiles 主表
+  insert into public.profiles (
+    id, email, name, role, avatar_url, city, country, guide_code
+  )
+  values (
+    new.id,
+    new.email,
+    v_name,
+    v_role,
+    v_avatar,
+    v_city,
+    v_country,
+    v_guide_code
+  );
+
+  -- 如果是地陪身份，同步创建 guides 名片并回填 linked_guide_id
+  if v_role = 'guide' and v_guide_code is not null then
+    insert into public.guides (
+      user_id, guide_code, full_name, city, country, avatar_url, tagline, bio
+    )
+    values (
+      new.id,
+      v_guide_code,
+      v_name,
+      v_city,
+      v_country,
+      v_avatar,
+      '新晋认证地陪 · ' || v_city || '本地向导',
+      '刚加入自由行平台，熟悉本地小众玩法与地道美食，欢迎随时联系定制行程！'
+    )
+    returning id into v_new_guide_id;
+
+    update public.profiles
+    set linked_guide_id = v_new_guide_id
+    where id = new.id;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+`,
+
   // ==========================================================================
   // LAYER 1: 配置与常量层 (config/ & constants/)
   // ==========================================================================
-  'src/config/supabase.js': `const getSafeEnv = (key, fallback) => {
+  'src/config/supabase.js': `import { createClient } from '@supabase/supabase-js';
+
+const getSafeEnv = (key, fallback = '') => {
   try {
     if (typeof import.meta !== 'undefined' && import.meta.env?.[key]) return import.meta.env[key];
     if (typeof process !== 'undefined' && process.env?.[key]) return process.env[key];
@@ -43,15 +207,25 @@ export default defineConfig({
   return fallback;
 };
 
+const supabaseUrl = getSafeEnv('VITE_SUPABASE_URL', '');
+const supabaseAnonKey = getSafeEnv('VITE_SUPABASE_ANON_KEY', '');
+
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl &&
+    supabaseAnonKey &&
+    supabaseUrl.startsWith('http') &&
+    !supabaseUrl.includes('your-project-id')
+);
+
 export const supabaseConfig = {
-  url: getSafeEnv('VITE_SUPABASE_URL', 'https://your-project-id.supabase.co'),
-  anonKey: getSafeEnv('VITE_SUPABASE_ANON_KEY', 'your-public-anon-key'),
-  isConnected: false
+  url: supabaseUrl || 'https://your-project-id.supabase.co',
+  anonKey: supabaseAnonKey || 'your-public-anon-key',
+  isConnected: isSupabaseConfigured
 };
 
-// TODO: 接入真实 Supabase 时取消下方注释：
-// import { createClient } from '@supabase/supabase-js';
-// export const supabase = createClient(supabaseConfig.url, supabaseConfig.anonKey);
+export const supabase = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey)
+  : null;
 `,
 
   'src/constants/options.js': `import { Users, HandCoins, MessageSquare, BookOpen } from 'lucide-react';
@@ -471,6 +645,19 @@ export const resolvePublicUser = (userRef, guides = []) => {
   ],
   bookings: [
     {
+      id: 'ord-8803',
+      traveler_id: 'u-traveler-88',
+      traveler_name: '周小姐 (成都)',
+      guide_id: 'g-101',
+      guide_name: '陈默 (Ethan)',
+      city: '奥克兰',
+      start_date: '2026-06-25',
+      days: 2,
+      total_amount: 320,
+      status: 'in_progress', // 'in_progress' (正在进行) | 'escrow_held' (即将进行) | 'completed' (已经完成)
+      rating_given: null
+    },
+    {
       id: 'ord-8801',
       traveler_id: 'u-traveler-01',
       traveler_name: '林小鹿 (自由行旅客)',
@@ -508,26 +695,65 @@ export const resolvePublicUser = (userRef, guides = []) => {
       total_amount: 480,
       status: 'completed',
       rating_given: 5
+    },
+    {
+      id: 'ord-8790',
+      traveler_id: 'u-traveler-77',
+      traveler_name: '赵女士 (广州)',
+      guide_id: 'g-101',
+      guide_name: '陈默 (Ethan)',
+      city: '奥克兰',
+      start_date: '2026-04-18',
+      days: 1,
+      total_amount: 160,
+      status: 'completed',
+      rating_given: 5
     }
   ]
 };
 `,
 
   'src/services/guideService.js': `import { INITIAL_DB } from './mockData';
-// import { supabase } from '../config/supabase';
+import { supabase, isSupabaseConfigured } from '../config/supabase';
 
 const delay = (ms = 200) => new Promise((r) => setTimeout(r, ms));
 
 export const guideService = {
   async getAll() {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('guides')
+        .select('*')
+        .order('rating', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        // 将云端真实注册的地陪与本地演示数据合并展示（避免刚建库时列表过空）
+        const cloudCodes = new Set(data.map((g) => g.guide_code));
+        const fallbackGuides = INITIAL_DB.guides.filter((g) => !cloudCodes.has(g.guide_code));
+        return [...data, ...fallbackGuides];
+      }
+    }
+
     await delay();
-    // TODO: const { data } = await supabase.from('guides').select('*').order('rating', { ascending: false });
     return [...INITIAL_DB.guides];
   },
 
   async create(payload) {
+    if (isSupabaseConfigured && supabase) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData?.session?.user?.id || null;
+      const guideCode = payload.guide_code || \`GD-2026-\${Math.floor(1000 + Math.random() * 9000)}\`;
+
+      const { data, error } = await supabase
+        .from('guides')
+        .insert([{ ...payload, user_id: userId, guide_code: guideCode }])
+        .select()
+        .single();
+
+      if (!error && data) return data;
+    }
+
     await delay(280);
-    // TODO: const { data } = await supabase.from('guides').insert([payload]).select().single();
     const newGuide = {
       id: \`g-\${Date.now()}\`,
       user_id: 'u-current',
@@ -542,8 +768,18 @@ export const guideService = {
   },
 
   async update(guideId, updates) {
+    if (isSupabaseConfigured && supabase && !String(guideId).startsWith('g-')) {
+      const { data, error } = await supabase
+        .from('guides')
+        .update(updates)
+        .eq('id', guideId)
+        .select()
+        .single();
+
+      if (!error && data) return data;
+    }
+
     await delay(220);
-    // TODO: const { data } = await supabase.from('guides').update(updates).eq('id', guideId).select().single();
     const target = INITIAL_DB.guides.find((g) => g.id === guideId);
     if (!target) return null;
     Object.assign(target, updates);
@@ -570,6 +806,16 @@ export const bookingService = {
     };
     INITIAL_DB.bookings.unshift(order);
     return order;
+  },
+
+  async startService(orderId) {
+    await delay(180);
+    // TODO: await supabase.from('bookings').update({ status: 'in_progress' }).eq('id', orderId);
+    const order = INITIAL_DB.bookings.find((o) => o.id === orderId);
+    if (order) {
+      order.status = 'in_progress';
+    }
+    return order ? { ...order } : null;
   },
 
   async completeAndRate(orderId, guideId, score) {
@@ -651,20 +897,25 @@ export const wikiService = {
 
   'src/services/authService.js': `import { INITIAL_DB } from './mockData';
 import { CITY_COUNTRY_MAP } from '../constants/options';
-// import { supabase } from '../config/supabase';
+import { supabase, isSupabaseConfigured } from '../config/supabase';
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
-// 内存模拟用户注册表（已预置演示游客与演示地陪，后续直接替换为 Supabase Auth + profiles 表）
+// 本地未配置 .env.local 时的演示账号后备数据
 const REGISTERED_USERS = [
   {
     id: 'u-traveler-01',
     name: '林小鹿 (自由行旅客)',
     email: 'traveler@travelcompanion.demo',
-    role: 'traveler', // 'traveler' | 'guide'
+    role: 'traveler',
     avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
     city: '上海',
-    joined_at: '2026-03-12'
+    joined_at: '2026-03-12',
+    bank_card: {
+      bank_name: '招商银行 (CMB)',
+      card_number: '6225 **** **** 8821',
+      holder_name: '林小鹿'
+    }
   },
   {
     id: 'u-guide-01',
@@ -684,99 +935,341 @@ const REGISTERED_USERS = [
     tags: ['司机兼导游', '摄影达人', '资深吃货'],
     bio: '熟悉奥克兰及北岛所有小众黑沙滩与酒庄，自带索尼全画幅微单，免费帮拍旅拍大片，老人小孩出行节奏把控极佳。',
     joined_at: '2025-11-05',
+    bank_card: {
+      bank_name: 'ANZ Bank New Zealand',
+      card_number: '4532 **** **** 4829',
+      holder_name: 'Ethan Chen'
+    },
     account: {
       available_balance: 1280,
-      escrow_pending: 320,
+      escrow_pending: 640,
       total_earned: 6840,
-      payout_method: 'NZD 尾号 4829 (ANZ Bank)',
+      payout_method: 'ANZ Bank New Zealand (尾号 4829)',
       transactions: [
         { id: 'tx-1', title: '奥克兰3日包车向导结算 (ord-8795)', date: '2026-05-15', amount: 480, status: 'settled' },
-        { id: 'tx-2', title: '霍比特村+黑沙滩一日游', date: '2026-05-21', amount: 180, status: 'settled' },
-        { id: 'tx-3', title: '奥克兰2日预约托管中 (ord-8802)', date: '2026-07-01', amount: 320, status: 'escrow' }
+        { id: 'tx-2', title: '霍比特村+黑沙滩一日游 (ord-8790)', date: '2026-04-20', amount: 160, status: 'settled' },
+        { id: 'tx-3', title: '奥克兰2日服务进行中托管 (ord-8803)', date: '2026-06-25', amount: 320, status: 'escrow' }
       ]
     }
   }
 ];
 
-// 生成全站唯一地陪编号，格式：GD-2026-XXXX
-function generateUniqueGuideCode() {
-  const existingCodes = new Set([
+function mapSupabaseError(error) {
+  const msg = error?.message || '';
+  if (msg.includes('Invalid login credentials')) {
+    return '邮箱或密码错误，请重新核对（如刚注册请确认是否已完成邮箱验证）。';
+  }
+  if (msg.includes('User already registered')) {
+    return '该邮箱已注册，请直接切换至“账号登录”页面。';
+  }
+  if (msg.includes('Password should be at least')) {
+    return '登录密码长度至少需要 6 位字符。';
+  }
+  if (msg.includes('Email not confirmed')) {
+    return '您的邮箱尚未完成验证，请前往邮箱点击确认链接（或在 Supabase 后台关闭 Confirm email）。';
+  }
+  return msg || '认证服务请求失败，请稍后重试。';
+}
+
+// 生成全站唯一地陪编号 (GD-2026-XXXX)，接入 Supabase 时会自动查重
+async function generateUniqueGuideCode() {
+  const existingLocal = new Set([
     ...REGISTERED_USERS.map((u) => u.guide_code).filter(Boolean),
     ...INITIAL_DB.guides.map((g) => g.guide_code).filter(Boolean)
   ]);
 
-  let code = '';
-  do {
+  for (let i = 0; i < 10; i++) {
     const rand = Math.floor(1000 + Math.random() * 9000);
-    code = \`GD-2026-\${rand}\`;
-  } while (existingCodes.has(code));
-  return code;
+    const candidate = \`GD-2026-\${rand}\`;
+    if (existingLocal.has(candidate)) continue;
+
+    if (isSupabaseConfigured && supabase) {
+      const { data } = await supabase
+        .from('profiles')
+        .select('guide_code')
+        .eq('guide_code', candidate)
+        .maybeSingle();
+      if (!data) return candidate;
+    } else {
+      return candidate;
+    }
+  }
+  return \`GD-2026-\${Date.now().toString().slice(-4)}\`;
+}
+
+// 将 Supabase profiles + guides 表数据组装为前端统一 user 对象
+async function hydrateSupabaseUser(authUser) {
+  if (!authUser || !supabase) return null;
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', authUser.id)
+    .maybeSingle();
+
+  const meta = authUser.user_metadata || {};
+  const role = profile?.role || meta.role || 'traveler';
+  const bankCard =
+    profile?.bank_card_number
+      ? {
+          bank_name: profile.bank_name || '已绑定银行',
+          card_number: profile.bank_card_number,
+          holder_name: profile.bank_card_holder || profile.name || ''
+        }
+      : null;
+
+  const baseUser = {
+    id: authUser.id,
+    email: authUser.email,
+    name: profile?.name || meta.name || authUser.email.split('@')[0],
+    role,
+    avatar_url:
+      profile?.avatar_url ||
+      meta.avatar_url ||
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+    city: profile?.city || meta.city || '奥克兰',
+    country: profile?.country || meta.country || '新西兰',
+    guide_code: profile?.guide_code || meta.guide_code || null,
+    linked_guide_id: profile?.linked_guide_id || null,
+    bank_card: bankCard,
+    joined_at: (profile?.created_at || authUser.created_at || new Date().toISOString()).slice(0, 10)
+  };
+
+  if (role === 'guide') {
+    let { data: guideCard } = await supabase
+      .from('guides')
+      .select('*')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    if (!guideCard && baseUser.linked_guide_id) {
+      const res = await supabase
+        .from('guides')
+        .select('*')
+        .eq('id', baseUser.linked_guide_id)
+        .maybeSingle();
+      guideCard = res.data;
+    }
+
+    // 若 profiles 表中 linked_guide_id 尚未回填，自动同步补齐
+    if (guideCard?.id && profile?.linked_guide_id !== guideCard.id) {
+      await supabase
+        .from('profiles')
+        .update({ linked_guide_id: guideCard.id, guide_code: guideCard.guide_code || baseUser.guide_code })
+        .eq('id', authUser.id);
+    }
+
+    return {
+      ...baseUser,
+      linked_guide_id: guideCard?.id || baseUser.linked_guide_id,
+      guide_code: guideCard?.guide_code || baseUser.guide_code,
+      tagline: guideCard?.tagline || \`认证地陪 · \${baseUser.city}本地向导\`,
+      daily_rate: guideCard?.daily_rate ?? 150,
+      has_car: guideCard?.has_car ?? true,
+      vehicle_model: guideCard?.vehicle_model || '私家车 (认证通过)',
+      languages: guideCard?.languages || ['中文', '英语'],
+      tags: guideCard?.tags || ['司机兼导游', '资深吃货'],
+      bio: guideCard?.bio || '熟悉本地小众路线与地道美食，欢迎随时联系定制行程！',
+      account: {
+        available_balance: Number(guideCard?.available_balance ?? 0),
+        escrow_pending: Number(guideCard?.escrow_pending ?? 0),
+        total_earned: Number(guideCard?.total_earned ?? 0),
+        payout_method:
+          guideCard?.payout_method ||
+          (bankCard ? \`\${bankCard.bank_name} (尾号 \${bankCard.card_number.slice(-4)})\` : '待绑定银行卡'),
+        transactions: []
+      },
+      _guideRecord: guideCard || null
+    };
+  }
+
+  return baseUser;
 }
 
 export const authService = {
-  async login({ email, role = 'traveler', guideCode = '' }) {
-    await delay();
-    // TODO: 接入 Supabase Auth + guides.guide_code 校验：
-    // const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    const normalizedEmail = (email || '').trim().toLowerCase();
+  /**
+   * 获取当前浏览器中已存在的 Supabase 登录会话
+   */
+  async getCurrentUser() {
+    if (!isSupabaseConfigured || !supabase) return null;
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data?.session?.user) return null;
+    return hydrateSupabaseUser(data.session.user);
+  },
 
-    if (role === 'guide') {
-      const normalizedCode = (guideCode || '').trim().toUpperCase();
-      if (!normalizedCode) {
-        throw new Error('地陪登录必须输入与账号关联的专属【地陪编号】！');
+  /**
+   * 监听 Supabase Auth 状态变化（如多标签页同步登出、Token 刷新）
+   */
+  onAuthStateChange(callback) {
+    if (!isSupabaseConfigured || !supabase) return () => {};
+    const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        callback(null);
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        const hydrated = await hydrateSupabaseUser(session.user);
+        callback(hydrated);
+      }
+    });
+    return () => data?.subscription?.unsubscribe();
+  },
+
+  /**
+   * 登录（真实 Supabase Auth + 地陪专属编号强校验）
+   */
+  async login({ email, password, role = 'traveler', guideCode = '' }) {
+    const normalizedEmail = (email || '').trim().toLowerCase();
+    const normalizedCode = (guideCode || '').trim().toUpperCase();
+
+    if (!normalizedEmail || !password) {
+      throw new Error('请输入完整的邮箱与登录密码。');
+    }
+
+    if (role === 'guide' && !normalizedCode) {
+      throw new Error('地陪登录必须输入与账号关联的专属【地陪编号】！');
+    }
+
+    // 分支 A：真实 Supabase 云端认证
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password
+      });
+
+      if (error) {
+        throw new Error(mapSupabaseError(error));
       }
 
+      const hydratedUser = await hydrateSupabaseUser(data.user);
+
+      // 严格校验角色：已认证为地陪的账号，禁止再作为“自由行游客”登录
+      if (role === 'traveler' && hydratedUser.role === 'guide') {
+        await supabase.auth.signOut();
+        throw new Error(
+          '该账号已认证为【兼职地陪】，不可再以“自由行游客”身份登录！请切换至“认证兼职地陪”选项卡并输入您的专属地陪编号登录。'
+        );
+      }
+
+      // 校验地陪角色与专属地陪编号
+      if (role === 'guide') {
+        if (hydratedUser.role !== 'guide' || !hydratedUser.guide_code) {
+          await supabase.auth.signOut();
+          throw new Error('该邮箱未注册为认证地陪，请切换至“自由行游客”登录或先注册地陪账号。');
+        }
+        if (hydratedUser.guide_code.toUpperCase() !== normalizedCode) {
+          await supabase.auth.signOut();
+          throw new Error('地陪编号与当前邮箱账号不匹配，请核对您的专属地陪编号！');
+        }
+      }
+
+      return hydratedUser;
+    }
+
+    // 分支 B：本地未配置 .env.local 时的演示模式回退
+    await delay();
+    const existingByEmail = REGISTERED_USERS.find(
+      (u) => u.email.toLowerCase() === normalizedEmail
+    );
+
+    if (role === 'traveler' && existingByEmail?.role === 'guide') {
+      throw new Error(
+        '该账号已认证为【兼职地陪】，不可再以“自由行游客”身份登录！请切换至“认证兼职地陪”并输入您的地陪编号登录。'
+      );
+    }
+
+    if (role === 'guide') {
       const matchedGuide = REGISTERED_USERS.find(
         (u) =>
           u.role === 'guide' &&
           u.guide_code?.toUpperCase() === normalizedCode &&
-          (!normalizedEmail || u.email.toLowerCase() === normalizedEmail)
+          u.email.toLowerCase() === normalizedEmail
       );
-
       if (!matchedGuide) {
-        throw new Error('地陪编号不存在，或与当前邮箱不匹配，请核对您的地陪编号（演示编号：GD-2026-0101）。');
+        throw new Error('地陪编号不存在或与邮箱不匹配（本地演示编号：GD-2026-0101）。');
       }
       return { ...matchedGuide };
     }
 
-    // 游客登录
-    const matchedTraveler = REGISTERED_USERS.find(
-      (u) => u.role === 'traveler' && u.email.toLowerCase() === normalizedEmail
-    );
-    if (matchedTraveler) {
-      return { ...matchedTraveler };
+    if (existingByEmail && existingByEmail.role === 'traveler') {
+      return { ...existingByEmail };
     }
 
-    // 允许使用演示游客账号快速登录
     const demoTraveler = REGISTERED_USERS.find((u) => u.id === 'u-traveler-01');
-    return {
-      ...demoTraveler,
-      email: normalizedEmail || demoTraveler.email
-    };
+    return { ...demoTraveler, email: normalizedEmail };
   },
 
-  async register({ email, name, role = 'traveler', city = '奥克兰' }) {
-    await delay(280);
+  /**
+   * 注册（真实 Supabase Auth SignUp + 自动颁发唯一地陪编号）
+   */
+  async register({ email, password, name, role = 'traveler', city = '奥克兰' }) {
     const normalizedEmail = (email || '').trim().toLowerCase();
     const displayName = (name || '').trim();
 
-    if (!normalizedEmail || !displayName) {
-      throw new Error('请完整填写昵称与邮箱账号。');
+    if (!normalizedEmail || !displayName || !password) {
+      throw new Error('请完整填写昵称、邮箱与登录密码。');
+    }
+    if (password.length < 6) {
+      throw new Error('为了账号安全，登录密码至少需要 6 位字符。');
     }
 
+    const country = CITY_COUNTRY_MAP[city] || '海外';
+    const guideCode = role === 'guide' ? await generateUniqueGuideCode() : null;
+    const avatarUrl =
+      role === 'guide'
+        ? 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=300&auto=format&fit=crop&q=80'
+        : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80';
+
+    // 分支 A：真实 Supabase Auth 注册
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: {
+          data: {
+            name: displayName,
+            role,
+            city,
+            country,
+            guide_code: guideCode,
+            avatar_url: avatarUrl
+          }
+        }
+      });
+
+      if (error) {
+        throw new Error(mapSupabaseError(error));
+      }
+
+      const needsEmailConfirm = Boolean(data.user && !data.session);
+      const hydratedUser = data.session
+        ? await hydrateSupabaseUser(data.user)
+        : {
+            id: data.user?.id,
+            email: normalizedEmail,
+            name: displayName,
+            role,
+            city,
+            country,
+            guide_code: guideCode,
+            avatar_url: avatarUrl,
+            joined_at: new Date().toISOString().slice(0, 10)
+          };
+
+      return {
+        user: { ...hydratedUser, needsEmailConfirm },
+        createdGuide: hydratedUser._guideRecord || null
+      };
+    }
+
+    // 分支 B：本地未配置 .env.local 时的演示模式回退
+    await delay(280);
     const exists = REGISTERED_USERS.some((u) => u.email.toLowerCase() === normalizedEmail);
     if (exists) {
       throw new Error('该邮箱已被注册，请直接切换至登录页或更换邮箱。');
     }
 
     const userId = \`u-\${Date.now()}\`;
-
     if (role === 'guide') {
-      const guideCode = generateUniqueGuideCode();
       const guideId = \`g-\${Date.now()}\`;
-      const country = CITY_COUNTRY_MAP[city] || '海外';
-      const avatarUrl = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=300&auto=format&fit=crop&q=80';
-
       const newGuideRecord = {
         id: guideId,
         user_id: userId,
@@ -797,7 +1290,6 @@ export const authService = {
         is_verified: true,
         status: 'active'
       };
-
       INITIAL_DB.guides.unshift(newGuideRecord);
 
       const newGuideUser = {
@@ -826,9 +1318,8 @@ export const authService = {
           transactions: []
         }
       };
-
       REGISTERED_USERS.push(newGuideUser);
-      return { user: { ...newGuideUser }, createdGuide: newGuideRecord };
+      return { user: { ...newGuideUser, needsEmailConfirm: false }, createdGuide: newGuideRecord };
     }
 
     const newTravelerUser = {
@@ -836,13 +1327,227 @@ export const authService = {
       name: displayName,
       email: normalizedEmail,
       role: 'traveler',
-      avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+      avatar_url: avatarUrl,
       city: city || '上海',
-      joined_at: new Date().toISOString().slice(0, 10)
+      joined_at: new Date().toISOString().slice(0, 10),
+      bank_card: null
+    };
+    REGISTERED_USERS.push(newTravelerUser);
+    return { user: { ...newTravelerUser, needsEmailConfirm: false }, createdGuide: null };
+  },
+
+  /**
+   * 绑定或更新银行卡（游客用于交易支付，地陪用于余额提现）
+   */
+  async bindBankCard(user, { bank_name, card_number, holder_name }) {
+    const cleanDigits = String(card_number || '').replace(/\s+/g, '');
+    if (!bank_name || cleanDigits.length < 8 || !holder_name) {
+      throw new Error('请填写完整的开户银行、持卡人姓名及有效银行卡号（至少8位）。');
+    }
+    const last4 = cleanDigits.slice(-4);
+    const maskedNumber = \`\${cleanDigits.slice(0, 4)} **** **** \${last4}\`;
+    const bankCardObj = {
+      bank_name: bank_name.trim(),
+      card_number: maskedNumber,
+      holder_name: holder_name.trim(),
+      last4
+    };
+    const payoutLabel = \`\${bankCardObj.bank_name} (尾号 \${last4})\`;
+
+    if (isSupabaseConfigured && supabase && user?.id) {
+      await supabase
+        .from('profiles')
+        .update({
+          bank_name: bankCardObj.bank_name,
+          bank_card_number: maskedNumber,
+          bank_card_holder: bankCardObj.holder_name
+        })
+        .eq('id', user.id);
+
+      if (user.role === 'guide' && user.linked_guide_id) {
+        await supabase
+          .from('guides')
+          .update({ payout_method: payoutLabel })
+          .eq('id', user.linked_guide_id);
+      }
+    } else {
+      await delay(200);
+      const target = REGISTERED_USERS.find((u) => u.id === user?.id);
+      if (target) {
+        target.bank_card = bankCardObj;
+        if (target.account) target.account.payout_method = payoutLabel;
+      }
+    }
+
+    return { bankCard: bankCardObj, payoutLabel };
+  },
+
+  /**
+   * 游客严格实名与资质认证升级为地陪：
+   * - 颁发全站唯一地陪编号 (GD-2026-XXXX)
+   * - 自动将角色永久变更为 'guide'，不再是普通游客
+   * - 同步绑定提现银行卡并上架地陪名片
+   */
+  async upgradeTravelerToGuide(user, payload) {
+    if (!user) throw new Error('请先登录后再进行地陪资质认证！');
+    if (user.role === 'guide') throw new Error('您已经是认证地陪，无需重复申请。');
+
+    const {
+      full_name,
+      id_number,
+      residency_type,
+      city,
+      daily_rate,
+      has_car,
+      vehicle_model,
+      driver_license,
+      languages,
+      tags,
+      tagline,
+      bio,
+      bank_name,
+      card_number,
+      holder_name
+    } = payload;
+
+    if (!full_name?.trim() || !id_number?.trim() || !residency_type?.trim() || !bio?.trim()) {
+      throw new Error('请完整填写所有实名与资质认证必填项！');
+    }
+    if (has_car && !driver_license?.trim()) {
+      throw new Error('选择提供车辆服务时，必须填写本地有效驾照编号！');
+    }
+
+    const { bankCard, payoutLabel } = await this.bindBankCard(user, {
+      bank_name,
+      card_number,
+      holder_name: holder_name || full_name
+    });
+
+    const guideCode = await generateUniqueGuideCode();
+    const country = CITY_COUNTRY_MAP[city] || '海外';
+    const langArray = Array.isArray(languages)
+      ? languages
+      : String(languages || '中文, 英语')
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+    let createdGuide = null;
+
+    if (isSupabaseConfigured && supabase) {
+      const { data: gData, error: gError } = await supabase
+        .from('guides')
+        .insert([
+          {
+            user_id: user.id,
+            guide_code: guideCode,
+            full_name: full_name.trim(),
+            city,
+            country,
+            avatar_url: user.avatar_url,
+            daily_rate: Number(daily_rate) || 150,
+            has_car: Boolean(has_car),
+            vehicle_model: has_car ? vehicle_model : '公共交通/徒步向导',
+            driver_license: has_car ? driver_license.trim() : null,
+            id_number: id_number.trim(),
+            residency_type: residency_type.trim(),
+            languages: langArray,
+            tags: tags?.length ? tags : ['摄影达人', '资深吃货'],
+            tagline: tagline?.trim() || \`认证兼职地陪 · \${city}本地向导\`,
+            bio: bio.trim(),
+            payout_method: payoutLabel
+          }
+        ])
+        .select()
+        .single();
+
+      if (gError || !gData?.id) {
+        throw new Error(gError?.message || '写入地陪资质档案失败，请检查 Supabase 表字段是否已同步最新 schema.sql');
+      }
+      createdGuide = gData;
+
+      const { error: pError } = await supabase
+        .from('profiles')
+        .upsert({
+          id: user.id,
+          email: user.email,
+          role: 'guide',
+          name: full_name.trim(),
+          city,
+          country,
+          guide_code: guideCode,
+          linked_guide_id: gData.id,
+          id_number: id_number.trim(),
+          residency_type: residency_type.trim()
+        });
+
+      if (pError) {
+        throw new Error(\`同步用户档案 linked_guide_id 失败：\${pError.message}\`);
+      }
+    } else {
+      await delay(320);
+      const newGuideId = \`g-\${Date.now()}\`;
+      createdGuide = {
+        id: newGuideId,
+        user_id: user.id,
+        guide_code: guideCode,
+        full_name: full_name.trim(),
+        city,
+        country,
+        avatar_url: user.avatar_url,
+        rating: 5.0,
+        review_count: 1,
+        daily_rate: Number(daily_rate) || 150,
+        has_car: Boolean(has_car),
+        vehicle_model: has_car ? vehicle_model : '公共交通/徒步向导',
+        driver_license: has_car ? driver_license.trim() : null,
+        id_number: id_number.trim(),
+        residency_type: residency_type.trim(),
+        languages: langArray,
+        tags: tags?.length ? tags : ['摄影达人', '资深吃货'],
+        tagline: tagline?.trim() || \`认证兼职地陪 · \${city}本地向导\`,
+        bio: bio.trim(),
+        is_verified: true,
+        status: 'active'
+      };
+      INITIAL_DB.guides.unshift(createdGuide);
+    }
+
+    const upgradedUser = {
+      ...user,
+      role: 'guide',
+      name: full_name.trim(),
+      city,
+      country,
+      guide_code: guideCode,
+      linked_guide_id: createdGuide.id,
+      id_number: id_number.trim(),
+      residency_type: residency_type.trim(),
+      tagline: createdGuide.tagline,
+      daily_rate: createdGuide.daily_rate,
+      has_car: createdGuide.has_car,
+      vehicle_model: createdGuide.vehicle_model,
+      languages: createdGuide.languages,
+      tags: createdGuide.tags,
+      bio: createdGuide.bio,
+      bank_card: bankCard,
+      account: {
+        available_balance: 0,
+        escrow_pending: 0,
+        total_earned: 0,
+        payout_method: payoutLabel,
+        transactions: []
+      }
     };
 
-    REGISTERED_USERS.push(newTravelerUser);
-    return { user: { ...newTravelerUser }, createdGuide: null };
+    const idx = REGISTERED_USERS.findIndex((u) => u.id === user.id);
+    if (idx !== -1) {
+      REGISTERED_USERS[idx] = upgradedUser;
+    } else {
+      REGISTERED_USERS.push(upgradedUser);
+    }
+
+    return { upgradedUser, createdGuide };
   },
 
   async getDemoUserByRole(role) {
@@ -851,6 +1556,19 @@ export const authService = {
   },
 
   async updateProfile(userId, updates) {
+    if (isSupabaseConfigured && supabase) {
+      await supabase
+        .from('profiles')
+        .update({
+          name: updates.name,
+          city: updates.city,
+          country: updates.country,
+          avatar_url: updates.avatar_url
+        })
+        .eq('id', userId);
+      return { ...updates };
+    }
+
     await delay(240);
     const target = REGISTERED_USERS.find((u) => u.id === userId);
     if (target) Object.assign(target, updates);
@@ -858,8 +1576,11 @@ export const authService = {
   },
 
   async logout() {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut();
+      return true;
+    }
     await delay(120);
-    // TODO: await supabase.auth.signOut();
     return true;
   }
 };
@@ -947,8 +1668,16 @@ export function useBookings(notify, onGuideUpdated) {
   const createBooking = async (bookingData) => {
     const created = await bookingService.create(bookingData);
     setBookings((prev) => [created, ...prev]);
-    notify(\`预约成功！$\${created.total_amount} 已存入平台资金托管账户。\`, 'success');
+    notify(\`预约成功！$\${created.total_amount} 已从绑定银行卡扣款并存入平台托管账户。\`, 'success');
     return created;
+  };
+
+  const startOrderService = async (orderId) => {
+    const updated = await bookingService.startService(orderId);
+    if (updated) {
+      setBookings((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      notify(\`订单 \${orderId} 已开始服务，状态变更为【正在进行】！\`, 'success');
+    }
   };
 
   const rateOrder = async (orderId, guideId, score) => {
@@ -963,7 +1692,7 @@ export function useBookings(notify, onGuideUpdated) {
     }
   };
 
-  return { bookings, createBooking, rateOrder };
+  return { bookings, createBooking, startOrderService, rateOrder };
 }
 `,
 
@@ -1008,14 +1737,17 @@ export function useCommunity(notify) {
     );
   };
 
-  const addPostComment = (postId, content) => {
-    if (!content.trim()) return;
+  const addPostComment = (postId, text) => {
+    if (!text.trim()) return;
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
           ? {
               ...p,
-              comments: [...p.comments, { id: \`c-\${Date.now()}\`, user_name: '我 (当前用户)', content }]
+              comments: [
+                ...p.comments,
+                { id: \`c-\${Date.now()}\`, user_name: '我 (当前用户)', content: text }
+              ]
             }
           : p
       )
@@ -1037,7 +1769,7 @@ export function useCommunity(notify) {
 }
 `,
 
-  'src/hooks/useAuth.js': `import { useState, useCallback } from 'react';
+  'src/hooks/useAuth.js': `import { useState, useCallback, useEffect } from 'react';
 import { authService } from '../services/authService';
 import { guideService } from '../services/guideService';
 
@@ -1050,9 +1782,30 @@ export function useAuth(notify) {
   // 联系过的非地陪普通用户列表（如帖子评论者、悬赏旅客等）
   const [contactedTravelers, setContactedTravelers] = useState([]);
 
+  // 页面刷新时自动恢复 Supabase 登录态，并订阅会话变化
+  useEffect(() => {
+    let mounted = true;
+    authService.getCurrentUser().then((sessionUser) => {
+      if (mounted && sessionUser) {
+        setUser(sessionUser);
+      }
+    });
+
+    const unsubscribe = authService.onAuthStateChange((nextUser) => {
+      if (mounted) {
+        setUser(nextUser);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
   const login = useCallback(
-    async ({ email, role, guideCode }) => {
-      const loggedInUser = await authService.login({ email, role, guideCode });
+    async ({ email, password, role, guideCode }) => {
+      const loggedInUser = await authService.login({ email, password, role, guideCode });
       setUser(loggedInUser);
       notify(\`登录成功！欢迎回来，\${loggedInUser.name}\`, 'success');
       return loggedInUser;
@@ -1061,14 +1814,28 @@ export function useAuth(notify) {
   );
 
   const register = useCallback(
-    async ({ email, name, role, city }, onGuideCreated) => {
-      const { user: createdUser, createdGuide } = await authService.register({ email, name, role, city });
-      setUser(createdUser);
+    async ({ email, password, name, role, city }, onGuideCreated) => {
+      const { user: createdUser, createdGuide } = await authService.register({
+        email,
+        password,
+        name,
+        role,
+        city
+      });
+
+      // 如果不需要邮箱激活（直接拿到了 session），立即设为已登录状态
+      if (!createdUser.needsEmailConfirm) {
+        setUser(createdUser);
+      }
+
       if (createdGuide && onGuideCreated) {
         onGuideCreated(createdGuide);
       }
+
       if (createdUser.role === 'guide') {
-        notify(\`地陪注册成功！您的专属唯一编号为：\${createdUser.guide_code}（请妥善保存用于登录）\`, 'success');
+        notify(\`地陪注册成功！您的专属唯一编号为：\${createdUser.guide_code}\`, 'success');
+      } else if (createdUser.needsEmailConfirm) {
+        notify('注册成功！请前往邮箱点击验证链接后再登录。', 'info');
       } else {
         notify(\`注册成功！欢迎加入自由行，\${createdUser.name}\`, 'success');
       }
@@ -1116,6 +1883,10 @@ export function useAuth(notify) {
 
   const withdrawBalance = useCallback(() => {
     if (!user || user.role !== 'guide' || !user.account?.available_balance) return;
+    if (!user.bank_card) {
+      notify('请先绑定收款银行卡后再申请提现！', 'warning');
+      return;
+    }
     const amt = user.account.available_balance;
     setUser((prev) => ({
       ...prev,
@@ -1134,8 +1905,45 @@ export function useAuth(notify) {
         ]
       }
     }));
-    notify(\`已发起 $\${amt} USD 提现申请，预计 1-2 个工作日到账！\`, 'success');
+    notify(\`已发起 $\${amt} USD 提现至银行卡，预计 1-2 个工作日到账！\`, 'success');
   }, [user, notify]);
+
+  const bindBankCard = useCallback(
+    async (cardPayload) => {
+      if (!user) return;
+      const { bankCard, payoutLabel } = await authService.bindBankCard(user, cardPayload);
+      setUser((prev) => ({
+        ...prev,
+        bank_card: bankCard,
+        account: prev.account
+          ? { ...prev.account, payout_method: payoutLabel }
+          : prev.account
+      }));
+      notify(\`银行卡【\${payoutLabel}】已成功绑定！\`, 'success');
+      return bankCard;
+    },
+    [user, notify]
+  );
+
+  const upgradeToGuide = useCallback(
+    async (verificationPayload, onGuideCreated) => {
+      if (!user) return;
+      const { upgradedUser, createdGuide } = await authService.upgradeTravelerToGuide(
+        user,
+        verificationPayload
+      );
+      setUser(upgradedUser);
+      if (createdGuide && onGuideCreated) {
+        onGuideCreated(createdGuide);
+      }
+      notify(
+        \`恭喜您通过严格认证升级为地陪！专属唯一编号：\${upgradedUser.guide_code}\`,
+        'success'
+      );
+      return upgradedUser;
+    },
+    [user, notify]
+  );
 
   const updateUserProfile = useCallback(
     async (updates, onGuideSynced) => {
@@ -1180,6 +1988,8 @@ export function useAuth(notify) {
     recordContactGuide,
     recordContactUser,
     withdrawBalance,
+    bindBankCard,
+    upgradeToGuide,
     updateUserProfile
   };
 }
@@ -1636,17 +2446,29 @@ export default function UtilityBar({
       >
         <Receipt className="w-4 h-4 text-sky-600" />
         {bookingsCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-teal-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+          <span className="absolute -top-1 -right-1 bg-teal-500 text-white text-[10px] font-bold px-1.5 rounded-full leading-4">
             {bookingsCount}
           </span>
         )}
       </button>
 
-      {/* 成为地陪按钮 */}
-      <Button variant="primary" size="sm" onClick={onOpenBecomeGuide} className="whitespace-nowrap shrink-0">
-        <UserPlus className="w-3.5 h-3.5" />
-        <span className="hidden md:inline">{t('btnBecomeGuide')}</span>
-      </Button>
+      {/* 成为地陪按钮（地陪登录后不再显示“成为地陪”，仅显示专属唯一地陪编号） */}
+      {user?.role === 'guide' ? (
+        <Button
+          variant="soft"
+          size="sm"
+          onClick={onAvatarClick}
+          className="whitespace-nowrap shrink-0 font-mono"
+          title="您已是认证兼职地陪，点击查看地陪工作台"
+        >
+          <span>🏅 {user.guide_code || '认证地陪'}</span>
+        </Button>
+      ) : (
+        <Button variant="primary" size="sm" onClick={onOpenBecomeGuide} className="whitespace-nowrap shrink-0">
+          <UserPlus className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">{t('btnBecomeGuide')}</span>
+        </Button>
+      )}
 
       <div className="h-5 w-px bg-teal-100 mx-0.5 hidden sm:block" />
 
@@ -1720,19 +2542,22 @@ export default function Navbar({ activeTab, setActiveTab, utilityProps }) {
 `,
 
   'src/components/layout/Sidebar.jsx': `import React from 'react';
-import { Compass, ChevronRight, ChevronLeft, UserPlus } from 'lucide-react';
+import { Compass, ChevronRight, ChevronLeft, UserPlus, Award } from 'lucide-react';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { NAV_ITEMS } from '../../constants/options';
 import Button from '../ui/Button';
 
 export default function Sidebar({
+  user,
   activeTab,
   setActiveTab,
   collapsed,
   setCollapsed,
-  onOpenBecomeGuide
+  onOpenBecomeGuide,
+  onGoToProfile
 }) {
   const { t } = useTranslation();
+  const isGuide = user?.role === 'guide';
 
   return (
     <aside
@@ -1787,7 +2612,19 @@ export default function Sidebar({
       </div>
 
       <div className="p-3 border-t border-teal-50">
-        {!collapsed ? (
+        {isGuide ? (
+          !collapsed ? (
+            <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-2xl p-3.5 border border-teal-200/80">
+              <p className="text-xs font-bold text-teal-900 mb-1">🏅 认证兼职地陪</p>
+              <p className="text-[11px] font-mono text-teal-700 mb-3">编号：{user.guide_code}</p>
+              <Button variant="soft" onClick={onGoToProfile} className="w-full">进入地陪工作台</Button>
+            </div>
+          ) : (
+            <Button variant="soft" onClick={onGoToProfile} className="w-full" title="进入地陪工作台">
+              <Award className="w-4 h-4" />
+            </Button>
+          )
+        ) : !collapsed ? (
           <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-2xl p-3.5 border border-teal-100">
             <p className="text-xs font-bold text-slate-800 mb-1">闲暇时间赚取收益</p>
             <p className="text-[11px] text-slate-500 mb-3">上传本地生活技能，开启兼职接单。</p>
@@ -2176,6 +3013,7 @@ import Badge from '../components/ui/Badge';
 import SearchInput from '../components/ui/SearchInput';
 
 export default function ForumView({
+  user,
   posts,
   guides,
   viewedPostIds = [],
@@ -2185,10 +3023,12 @@ export default function ForumView({
   onAddComment,
   onSelectGuide,
   onOpenUserProfile,
-  onOpenBecomeGuide
+  onOpenBecomeGuide,
+  onGoToProfile
 }) {
   const { t } = useTranslation();
   const [keyword, setKeyword] = useState('');
+  const isGuide = user?.role === 'guide';
 
   const filteredPosts = useMemo(
     () => filterPostsByKeyword(posts, keyword),
@@ -2357,8 +3197,19 @@ export default function ForumView({
         </div>
         <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-3xl p-6 border border-teal-200/70">
           <h3 className="font-bold text-sm text-slate-900 mb-2">内容即服务名片</h3>
-          <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
-          <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">立即入驻兼职地陪</Button>
+          {isGuide ? (
+            <>
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">
+                您已是认证地陪（<span className="font-mono font-bold text-teal-700">{user.guide_code}</span>），发布的本地攻略将自动挂载“预约带玩”名片转化订单。
+              </p>
+              <Button variant="soft" onClick={onGoToProfile} className="w-full">管理我的地陪主页</Button>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
+              <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">立即入驻兼职地陪</Button>
+            </>
+          )}
         </div>
       </div>
     </section>
@@ -2498,7 +3349,11 @@ import {
   ShieldCheck,
   CreditCard,
   Edit3,
-  Save
+  Save,
+  PlayCircle,
+  Clock,
+  CheckCircle2,
+  Award
 } from 'lucide-react';
 import { CITY_OPTIONS, CITY_COUNTRY_MAP, TAG_OPTIONS } from '../constants/options';
 import { formatCurrency } from '../utils/formatters';
@@ -2508,8 +3363,8 @@ import { InputField, SelectField, TextareaField } from '../components/ui/FormFie
 
 /**
  * “我的”个人主页视图：
- * - 游客 (traveler)：订单、浏览历史（论坛帖子）、联系人（联系过的地陪们）
- * - 地陪 (guide)：订单、浏览历史（论坛帖子）、联系人（联系过的地陪们）、账户、以及【资料编辑】
+ * - 游客 (traveler)：订单、银行卡支付账户、浏览历史（论坛帖子）、联系人、以及【升级认证为地陪】入口
+ * - 地陪 (guide)：三态接单管理（正在进行 / 即将进行 / 已经完成）、浏览历史、联系人、账户与银行卡提现、以及【资料编辑】
  */
 export default function ProfileView({
   user,
@@ -2520,27 +3375,60 @@ export default function ProfileView({
   contactedGuideIds,
   contactedTravelers = [],
   chatLogs,
+  onStartOrderService,
   onRateOrder,
   onSelectGuide,
   onStartDirectChat,
   onOpenUserProfile,
   onGoToForum,
-  onSwitchRole,
+  onOpenBecomeGuide,
+  onBindBankCard,
   onWithdraw,
   onUpdateProfile,
   onLogout
 }) {
   const [activeSubTab, setActiveSubTab] = useState('orders');
+  const [guideOrderFilter, setGuideOrderFilter] = useState('in_progress'); // 'in_progress' | 'escrow_held' | 'completed' | 'my_trips'
   const [isSaving, setIsSaving] = useState(false);
+
+  // 银行卡绑定表单状态（游客与地陪通用）
+  const [bankForm, setBankForm] = useState({
+    bank_name: user.bank_card?.bank_name || '',
+    card_number: '',
+    holder_name: user.bank_card?.holder_name || user.name || ''
+  });
+  const [bindingCard, setBindingCard] = useState(false);
 
   const isGuide = user.role === 'guide';
 
-  // 地陪只显示自己接过的所有订单；游客只显示自己的预约订单
-  const displayBookings = isGuide
+  // 地陪自己接过的所有订单
+  const guideReceivedBookings = isGuide
     ? bookings.filter((ord) => ord.guide_id === user.linked_guide_id)
+    : [];
+
+  // 作为出行者预约其他地陪的订单（地陪也可以像其他旅行者一样预约别人带玩）
+  const travelerBookedOrders = bookings.filter(
+    (ord) => ord.traveler_id === user.id && ord.guide_id !== user.linked_guide_id
+  );
+
+  const displayBookings = isGuide
+    ? guideReceivedBookings
     : bookings.filter((ord) => !ord.traveler_id || ord.traveler_id === user.id);
 
-  // 地陪资料编辑表单状态
+  // 地陪三态订单分类统计
+  const ongoingOrders = guideReceivedBookings.filter((o) => o.status === 'in_progress');
+  const upcomingOrders = guideReceivedBookings.filter((o) => o.status === 'escrow_held');
+  const completedOrders = guideReceivedBookings.filter((o) => o.status === 'completed');
+
+  const filteredGuideOrders =
+    guideOrderFilter === 'in_progress'
+      ? ongoingOrders
+      : guideOrderFilter === 'escrow_held'
+      ? upcomingOrders
+      : guideOrderFilter === 'completed'
+      ? completedOrders
+      : travelerBookedOrders;
+
   const [formState, setFormState] = useState({
     name: user.name || '',
     city: user.city || '奥克兰',
@@ -2554,7 +3442,6 @@ export default function ProfileView({
     bio: user.bio || ''
   });
 
-  // 当切换用户或角色时同步表单初始值
   useEffect(() => {
     setFormState({
       name: user.name || '',
@@ -2568,24 +3455,33 @@ export default function ProfileView({
       tags: user.tags || ['司机兼导游'],
       bio: user.bio || ''
     });
+    setBankForm({
+      bank_name: user.bank_card?.bank_name || '',
+      card_number: '',
+      holder_name: user.bank_card?.holder_name || user.name || ''
+    });
   }, [user]);
 
   const tabs = [
     { id: 'orders', label: isGuide ? '我的接单' : '我的订单', icon: Receipt, count: displayBookings.length },
+    ...(!isGuide
+      ? [{ id: 'bank_card', label: '银行卡支付', icon: CreditCard, count: user.bank_card ? 1 : 0 }]
+      : []),
     { id: 'history', label: '浏览历史', icon: History, count: viewedPostIds.length },
     { id: 'contacts', label: '联系人', icon: Users, count: contactedGuideIds.length + contactedTravelers.length },
     ...(isGuide
       ? [
-          { id: 'account', label: '账户', icon: Wallet, count: null },
+          { id: 'account', label: '账户与提现', icon: Wallet, count: null },
           { id: 'edit_profile', label: '编辑资料', icon: Edit3, count: null }
         ]
       : [])
   ];
 
-  // 如果从地陪切回游客时停留在“账户”或“编辑资料”页，自动回退到“订单”
   const currentTab =
     !isGuide && (activeSubTab === 'account' || activeSubTab === 'edit_profile')
       ? 'orders'
+      : isGuide && activeSubTab === 'bank_card'
+      ? 'account'
       : activeSubTab;
 
   const viewedPosts = viewedPostIds
@@ -2632,6 +3528,17 @@ export default function ProfileView({
     }
   };
 
+  const handleBankCardSubmit = async (e) => {
+    e.preventDefault();
+    setBindingCard(true);
+    try {
+      await onBindBankCard(bankForm);
+      setBankForm((prev) => ({ ...prev, card_number: '' }));
+    } finally {
+      setBindingCard(false);
+    }
+  };
+
   return (
     <section className="space-y-6">
       {/* 顶部个人名片横幅（响应式布局） */}
@@ -2653,9 +3560,13 @@ export default function ProfileView({
               </Badge>
               {isGuide && user.guide_code && (
                 <Badge tone="amber" className="font-mono">
-                  地陪编号：{user.guide_code}
+                  唯一编号：{user.guide_code}
                 </Badge>
               )}
+              <Badge tone={user.bank_card ? 'emerald' : 'rose'}>
+                <CreditCard className="w-3 h-3" />
+                <span>{user.bank_card ? \`已绑卡 (\${user.bank_card.card_number.slice(-4)})\` : '未绑定银行卡'}</span>
+              </Badge>
             </div>
             <p className="text-xs text-slate-500 mt-1 truncate">
               {user.email} · <MapPin className="w-3 h-3 inline text-sky-500" /> {user.city} · 加入于 {user.joined_at}
@@ -2667,16 +3578,18 @@ export default function ProfileView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isGuide && (
+            <Button variant="primary" size="sm" onClick={onOpenBecomeGuide}>
+              <Award className="w-3.5 h-3.5" />
+              <span>升级认证为地陪</span>
+            </Button>
+          )}
           {isGuide && (
             <Button variant="primary" size="sm" onClick={() => setActiveSubTab('edit_profile')}>
               <Edit3 className="w-3.5 h-3.5" />
               <span>编辑资料</span>
             </Button>
           )}
-          <Button variant="soft" size="sm" onClick={onSwitchRole}>
-            <Repeat className="w-3.5 h-3.5" />
-            <span>切换为{isGuide ? '游客' : '地陪'}视角</span>
-          </Button>
           <Button variant="secondary" size="sm" onClick={onLogout}>
             <LogOut className="w-3.5 h-3.5 text-rose-500" />
             <span>退出登录</span>
@@ -2684,7 +3597,7 @@ export default function ProfileView({
         </div>
       </div>
 
-      {/* 子模块切换标签栏（移动端支持横向滑动） */}
+      {/* 子模块切换标签栏 */}
       <div className="bg-white rounded-2xl p-1.5 border border-teal-100 shadow-sm flex items-center gap-1 overflow-x-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -2711,57 +3624,127 @@ export default function ProfileView({
         })}
       </div>
 
-      {/* 子模块 1：订单 */}
+      {/* 子模块 1：订单（地陪分为：正在进行 / 即将进行 / 已经完成 三大类） */}
       {currentTab === 'orders' && (
-        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                {isGuide ? '我接过的所有地陪订单' : '我的预约与资金托管订单'}
-              </h2>
-              {isGuide && (
-                <p className="text-xs text-slate-500 mt-0.5">
-                  仅展示归属地陪编号 <span className="font-mono font-bold text-teal-700">{user.guide_code}</span> 的历史与进行中订单（仅旅客可评分）
-                </p>
-              )}
-            </div>
-            <Badge tone="teal">共 {displayBookings.length} 笔</Badge>
-          </div>
+        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-5">
+          {/* 地陪专属：三种接单状态 + 我预约的出行订单切换选项卡 */}
+          {isGuide && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 bg-slate-50 p-1.5 rounded-2xl border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('in_progress')}
+                className={\`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition \${
+                  guideOrderFilter === 'in_progress'
+                    ? 'bg-white text-sky-700 shadow-sm border border-sky-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }\`}
+              >
+                <PlayCircle className="w-4 h-4 text-sky-500 shrink-0" />
+                <span>正在进行 ({ongoingOrders.length})</span>
+              </button>
 
-          {displayBookings.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('escrow_held')}
+                className={\`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition \${
+                  guideOrderFilter === 'escrow_held'
+                    ? 'bg-white text-amber-700 shadow-sm border border-amber-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }\`}
+              >
+                <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>即将进行 ({upcomingOrders.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('completed')}
+                className={\`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition \${
+                  guideOrderFilter === 'completed'
+                    ? 'bg-white text-emerald-700 shadow-sm border border-emerald-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }\`}
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>已经完成 ({completedOrders.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('my_trips')}
+                className={\`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition \${
+                  guideOrderFilter === 'my_trips'
+                    ? 'bg-white text-teal-700 shadow-sm border border-teal-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }\`}
+              >
+                <Receipt className="w-4 h-4 text-teal-500 shrink-0" />
+                <span>我预约的 ({travelerBookedOrders.length})</span>
+              </button>
+            </div>
+          )}
+
+          {(isGuide ? filteredGuideOrders : displayBookings).length === 0 ? (
             <p className="text-center text-sm text-slate-400 py-12">
-              {isGuide ? '您目前还没有接过订单，完善个人资料可提高曝光率哦' : '暂无订单记录'}
+              {isGuide ? '当前分类下暂无订单记录' : '暂无订单记录'}
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {displayBookings.map((ord) => (
-                <div key={ord.id} className="p-4 sm:p-5 rounded-2xl border border-teal-100 bg-sky-50/30 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex justify-between items-start gap-2 mb-2">
-                      <div>
-                        <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
-                        <h3 className="font-bold text-sm text-slate-900 mt-0.5">
-                          {isGuide
-                            ? \`\${ord.city}行程 · 旅客：\${ord.traveler_name || '自由行旅客'}\`
-                            : \`\${ord.city}地陪服务 · \${ord.guide_name}\`}
-                        </h3>
-                      </div>
-                      <Badge tone={ord.status === 'escrow_held' ? 'amber' : 'emerald'}>
-                        {ord.status === 'escrow_held' ? '资金托管中' : '已完成结算'}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      出行日期：{ord.start_date}（共 {ord.days} 天）
-                    </p>
-                    <p className="text-sm font-bold text-teal-700 mt-1">{formatCurrency(ord.total_amount)}</p>
-                  </div>
+              {(isGuide ? filteredGuideOrders : displayBookings).map((ord) => {
+                const isIncomingGuideOrder = isGuide && guideOrderFilter !== 'my_trips';
+                const statusBadge =
+                  ord.status === 'in_progress'
+                    ? { tone: 'sky', label: '正在进行中' }
+                    : ord.status === 'escrow_held'
+                    ? { tone: 'amber', label: isIncomingGuideOrder ? '即将进行 (资金已托管)' : '资金托管中' }
+                    : { tone: 'emerald', label: '已经完成结算' };
 
-                  {ord.status === 'escrow_held' ? (
-                    isGuide ? (
-                      <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-500">
-                        <span>等待旅客确认行程并评分后结算</span>
-                        <Badge tone="slate">仅旅客可评分</Badge>
+                return (
+                  <div key={ord.id} className="p-4 sm:p-5 rounded-2xl border border-teal-100 bg-sky-50/30 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex justify-between items-start gap-2 mb-2">
+                        <div>
+                          <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
+                          <h3 className="font-bold text-sm text-slate-900 mt-0.5">
+                            {isIncomingGuideOrder
+                              ? \`\${ord.city}行程 · 旅客：\${ord.traveler_name || '自由行旅客'}\`
+                              : \`\${ord.city}地陪服务 · \${ord.guide_name}\`}
+                          </h3>
+                        </div>
+                        <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
                       </div>
+                      <p className="text-xs text-slate-600">
+                        出行日期：{ord.start_date}（共 {ord.days} 天）
+                      </p>
+                      <p className="text-sm font-bold text-teal-700 mt-1">{formatCurrency(ord.total_amount)}</p>
+                    </div>
+
+                    {ord.status === 'completed' ? (
+                      <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
+                        {isIncomingGuideOrder ? '旅客评价：' : '已评价：'}
+                        <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>（资金已结算）
+                      </div>
+                    ) : isIncomingGuideOrder ? (
+                      ord.status === 'escrow_held' ? (
+                        <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">旅客已付款托管，到达约定日期可签到出发：</span>
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              onStartOrderService && onStartOrderService(ord.id);
+                              setGuideOrderFilter('in_progress');
+                            }}
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span>开始服务</span>
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-sky-700">
+                          <span>地陪带玩服务进行中，完成后由旅客确认结算</span>
+                          <Badge tone="sky">服务中</Badge>
+                        </div>
+                      )
                     ) : (
                       <div className="pt-3 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] text-slate-500">行程结束确认评价：</span>
@@ -2770,17 +3753,74 @@ export default function ProfileView({
                           <Button variant="danger" size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}>差评 (1分)</Button>
                         </div>
                       </div>
-                    )
-                  ) : (
-                    <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
-                      {isGuide ? '旅客评价：' : '已评价：'}
-                      <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>
-                    </div>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 游客专属子模块：银行卡绑定与交易账户 */}
+      {!isGuide && currentTab === 'bank_card' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-gradient-to-br from-slate-800 via-slate-900 to-teal-950 text-white rounded-3xl p-6 sm:p-8 shadow-lg flex flex-col justify-between min-h-[210px]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-teal-300 tracking-wider uppercase">TravelCompanion Pay</span>
+              <CreditCard className="w-6 h-6 text-teal-300" />
+            </div>
+            {user.bank_card ? (
+              <div className="my-4">
+                <p className="text-xs text-slate-400">{user.bank_card.bank_name}</p>
+                <p className="text-xl sm:text-2xl font-mono tracking-widest mt-1">{user.bank_card.card_number}</p>
+              </div>
+            ) : (
+              <div className="my-4">
+                <p className="text-base font-bold text-amber-300">尚未绑定银行卡</p>
+                <p className="text-xs text-slate-300 mt-1">根据平台资金安全规范，所有游客需绑定本人银行卡后方可预约地陪并进行资金托管支付。</p>
+              </div>
+            )}
+            <div className="flex items-center justify-between text-xs text-slate-300 border-t border-white/10 pt-3">
+              <span>持卡人：{user.bank_card?.holder_name || user.name}</span>
+              <span className="text-emerald-300">{user.bank_card ? '● 已开通担保交易' : '○ 待验证'}</span>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl p-6 sm:p-7 border border-teal-100 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 mb-1">
+              {user.bank_card ? '更换绑定银行卡' : '绑定银行卡以开启平台交易'}
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">预约地陪时将从该卡划转资金至平台托管账户，行程结束前资金安全冻结。</p>
+
+            <form onSubmit={handleBankCardSubmit} className="space-y-4">
+              <InputField
+                label="持卡人真实姓名"
+                required
+                value={bankForm.holder_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, holder_name: e.target.value }))}
+                placeholder="请输入与银行卡一致的姓名"
+              />
+              <InputField
+                label="开户银行名称"
+                required
+                value={bankForm.bank_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, bank_name: e.target.value }))}
+                placeholder="例如：招商银行 / 中国银行 / ANZ / Chase"
+              />
+              <InputField
+                label="银行卡号"
+                required
+                value={bankForm.card_number}
+                onChange={(e) => setBankForm((p) => ({ ...p, card_number: e.target.value }))}
+                placeholder="请输入 16~19 位银行卡号"
+              />
+              <Button type="submit" size="lg" disabled={bindingCard} className="w-full">
+                <CreditCard className="w-4 h-4" />
+                <span>{bindingCard ? '正在核验银行卡...' : user.bank_card ? '更新绑定银行卡' : '立即验证并绑定银行卡'}</span>
+              </Button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -2922,22 +3962,26 @@ export default function ProfileView({
         </div>
       )}
 
-      {/* 子模块 4：账户（仅地陪可见） */}
+      {/* 子模块 4：账户与银行卡提现（仅地陪可见） */}
       {isGuide && currentTab === 'account' && user.account && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-gradient-to-br from-teal-500 to-sky-500 text-white rounded-3xl p-6 shadow-md">
               <p className="text-xs text-teal-50">可提现余额</p>
               <p className="text-3xl font-bold mt-2">{formatCurrency(user.account.available_balance, '')}</p>
-              <p className="text-[11px] text-teal-100 mt-1">USD · 支持随时提现至绑定银行卡</p>
+              <p className="text-[11px] text-teal-100 mt-1">USD · 提现至：{user.account.payout_method}</p>
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={!user.account.available_balance}
+                disabled={!user.account.available_balance || !user.bank_card}
                 onClick={onWithdraw}
                 className="mt-4 w-full text-teal-700"
               >
-                {user.account.available_balance > 0 ? '申请全部提现' : '当前无可提现余额'}
+                {!user.bank_card
+                  ? '请先在下方绑定银行卡'
+                  : user.account.available_balance > 0
+                  ? '申请全部提现至银行卡'
+                  : '当前无可提现余额'}
               </Button>
             </div>
 
@@ -2960,8 +4004,41 @@ export default function ProfileView({
                 </p>
                 <p className="text-2xl font-bold text-teal-700 mt-2">{formatCurrency(user.account.total_earned)}</p>
               </div>
-              <p className="text-[11px] text-slate-500 mt-3 truncate">收款账户：{user.account.payout_method}</p>
+              <p className="text-[11px] text-slate-500 mt-3 truncate">提现银行卡：{user.account.payout_method}</p>
             </div>
+          </div>
+
+          {/* 地陪绑定/更换提现银行卡 */}
+          <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 mb-1">提现银行卡设置</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              当前绑定：{user.bank_card ? \`\${user.bank_card.bank_name} (\${user.bank_card.card_number}) · 持卡人：\${user.bank_card.holder_name}\` : '未绑定'}
+            </p>
+            <form onSubmit={handleBankCardSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <InputField
+                label="持卡人姓名"
+                required
+                value={bankForm.holder_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, holder_name: e.target.value }))}
+              />
+              <InputField
+                label="开户银行"
+                required
+                value={bankForm.bank_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, bank_name: e.target.value }))}
+                placeholder="如：ANZ / 招商银行"
+              />
+              <InputField
+                label="银行卡号"
+                required
+                value={bankForm.card_number}
+                onChange={(e) => setBankForm((p) => ({ ...p, card_number: e.target.value }))}
+                placeholder="输入新银行卡号"
+              />
+              <Button type="submit" disabled={bindingCard} className="py-2.5">
+                {bindingCard ? '保存中...' : '绑定 / 更换银行卡'}
+              </Button>
+            </form>
           </div>
 
           <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm">
@@ -3283,20 +4360,54 @@ export default function PublicProfileView({
   // LAYER 8: 业务弹窗层 (components/modals/) - 全部复用 Modal, Button, FormField
   // ==========================================================================
   'src/components/modals/GuideModals.jsx': `import React, { useState } from 'react';
-import { ShieldCheck, Send } from 'lucide-react';
-import { CITY_OPTIONS, CITY_COUNTRY_MAP } from '../../constants/options';
+import { ShieldCheck, Send, CreditCard, AlertCircle, CheckCircle2, Copy, Award } from 'lucide-react';
+import { CITY_OPTIONS, TAG_OPTIONS } from '../../constants/options';
 import { formatCurrency } from '../../utils/formatters';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { InputField, SelectField, TextareaField } from '../ui/FormField';
 
-export function GuideInteractionModal({ guide, initialMode, messages, onSendMessage, onConfirmBooking, onClose }) {
+export function GuideInteractionModal({
+  user,
+  guide,
+  initialMode,
+  messages,
+  onSendMessage,
+  onBindBankCard,
+  onRequireLogin,
+  onConfirmBooking,
+  onClose
+}) {
   const [mode, setMode] = useState(initialMode);
   const [startDate, setStartDate] = useState('2026-07-15');
   const [days, setDays] = useState(2);
   const [notes, setNotes] = useState('');
   const [chatText, setChatText] = useState('');
+
+  // 行内快速绑定银行卡状态（针对尚未绑定银行卡的游客）
+  const [quickBankName, setQuickBankName] = useState('');
+  const [quickCardNum, setQuickCardNum] = useState('');
+  const [quickHolder, setQuickHolder] = useState(user?.name || '');
+  const [bindingCard, setBindingCard] = useState(false);
+  const [cardError, setCardError] = useState('');
+
+  const handleQuickBindCard = async (e) => {
+    e.preventDefault();
+    setCardError('');
+    setBindingCard(true);
+    try {
+      await onBindBankCard({
+        bank_name: quickBankName,
+        card_number: quickCardNum,
+        holder_name: quickHolder
+      });
+    } catch (err) {
+      setCardError(err?.message || '银行卡绑定失败');
+    } finally {
+      setBindingCard(false);
+    }
+  };
 
   return (
     <Modal maxWidth="max-w-xl" onClose={onClose}>
@@ -3333,10 +4444,70 @@ export function GuideInteractionModal({ guide, initialMode, messages, onSendMess
             <InputField label="预约天数" type="number" min={1} max={15} value={days} onChange={(e) => setDays(Math.max(1, Number(e.target.value)))} />
           </div>
           <InputField label="行程备注需求" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="例如：需机场接机、偏好自然风光..." />
-          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-start gap-2.5 text-xs text-emerald-900">
-            <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-            <p>支付后资金由平台托管冻结，行程结束并确认评价后才会结算给地陪。</p>
-          </div>
+
+          {/* 交易前置校验：必须登录且已绑定银行卡 */}
+          {!user ? (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>请先登录账号并绑定本人银行卡后，再发起平台资金托管预约。</span>
+              </div>
+              <Button size="sm" onClick={onRequireLogin} className="shrink-0">立即登录</Button>
+            </div>
+          ) : !user.bank_card ? (
+            <form onSubmit={handleQuickBindCard} className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-3">
+              <div className="flex items-start gap-2 text-xs text-amber-900">
+                <CreditCard className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">交易安全提示：您尚未绑定银行卡</p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">所有游客需绑定银行卡后才能进行平台资金托管支付，请在此快速完成绑定：</p>
+                </div>
+              </div>
+              {cardError && <p className="text-[11px] text-rose-600 font-medium">{cardError}</p>}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={quickHolder}
+                  onChange={(e) => setQuickHolder(e.target.value)}
+                  placeholder="持卡人姓名"
+                  className="bg-white border border-amber-200 rounded-xl px-3 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  required
+                  value={quickBankName}
+                  onChange={(e) => setQuickBankName(e.target.value)}
+                  placeholder="开户银行 (如招商银行)"
+                  className="bg-white border border-amber-200 rounded-xl px-3 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  required
+                  value={quickCardNum}
+                  onChange={(e) => setQuickCardNum(e.target.value)}
+                  placeholder="银行卡号"
+                  className="bg-white border border-amber-200 rounded-xl px-3 py-1.5 text-xs"
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={bindingCard} className="w-full">
+                {bindingCard ? '正在核验...' : '确认绑定银行卡并解锁支付'}
+              </Button>
+            </form>
+          ) : (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-start justify-between gap-2.5 text-xs text-emerald-900">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">平台资金安全托管保障</p>
+                  <p className="text-[11px] text-emerald-800 mt-0.5">
+                    支付银行卡：<strong>{user.bank_card.bank_name} ({user.bank_card.card_number})</strong>，行程结束确认后结算。
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between pt-4 border-t border-slate-100">
             <div>
               <span className="text-xs text-slate-500">托管总金额：</span>
@@ -3344,7 +4515,18 @@ export function GuideInteractionModal({ guide, initialMode, messages, onSendMess
             </div>
             <Button
               size="lg"
-              onClick={() => onConfirmBooking({ guide_id: guide.id, guide_name: guide.full_name, city: guide.city, start_date: startDate, days, total_amount: guide.daily_rate * days, notes })}
+              disabled={!user || !user.bank_card}
+              onClick={() =>
+                onConfirmBooking({
+                  guide_id: guide.id,
+                  guide_name: guide.full_name,
+                  city: guide.city,
+                  start_date: startDate,
+                  days,
+                  total_amount: guide.daily_rate * days,
+                  notes
+                })
+              }
             >
               确认支付并托管资金
             </Button>
@@ -3379,60 +4561,388 @@ export function GuideInteractionModal({ guide, initialMode, messages, onSendMess
   );
 }
 
-export function BecomeGuideModal({ onSubmit, onClose }) {
-  const [fullName, setFullName] = useState('');
-  const [city, setCity] = useState('奥克兰');
-  const [dailyRate, setDailyRate] = useState(150);
+/**
+ * 游客升级为认证兼职地陪（严格资质核验 + 绑定唯一地陪编号 + 自动变更个人主页身份）
+ */
+export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRequireLogin, onClose }) {
+  const [fullName, setFullName] = useState(user?.name || '');
+  const [idNumber, setIdNumber] = useState('');
+  const [residencyType, setResidencyType] = useState('永久居民 (PR) / 当地公民');
+  const [city, setCity] = useState(user?.city && CITY_OPTIONS.some((c) => c.value === user.city) ? user.city : '奥克兰');
+  const [dailyRate, setDailyRate] = useState(160);
   const [hasCar, setHasCar] = useState('true');
-  const [vehicleModel, setVehicleModel] = useState('SUV 5座舒适型');
+  const [vehicleModel, setVehicleModel] = useState('SUV 5座舒适型 (全险)');
+  const [driverLicense, setDriverLicense] = useState('');
   const [languages, setLanguages] = useState('中文, 英语');
+  const [selectedTags, setSelectedTags] = useState(['司机兼导游', '资深吃货']);
+  const [tagline, setTagline] = useState('');
   const [bio, setBio] = useState('');
+  const [bankName, setBankName] = useState(user?.bank_card?.bank_name || '');
+  const [cardNumber, setCardNumber] = useState('');
+  const [holderName, setHolderName] = useState(user?.bank_card?.holder_name || user?.name || '');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [upgradedResult, setUpgradedResult] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  if (!user) {
+    return (
+      <Modal title="申请成为认证兼职地陪" subtitle="严格的实名与唯一编号绑定机制" maxWidth="max-w-md" onClose={onClose}>
+        <div className="space-y-4 py-2 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center mx-auto">
+            <Award className="w-6 h-6" />
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            为保障旅客出行安全，兼职地陪实行<strong>实名账号绑定与唯一地陪编号制</strong>。请先登录您的账号，再提交地陪资质审核资料。
+          </p>
+          <Button size="lg" className="w-full" onClick={onRequireLogin}>
+            前往登录 / 注册账号
+          </Button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (user.role === 'guide') {
+    return (
+      <Modal title="您已是认证兼职地陪" subtitle="每个账号仅绑定唯一地陪编号" maxWidth="max-w-md" onClose={onClose}>
+        <div className="space-y-4 py-2 text-center">
+          <Badge tone="amber" className="font-mono text-sm px-3 py-1">
+            专属唯一编号：{user.guide_code}
+          </Badge>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            您的账号已完成地陪实名与资质绑定，无需再次申请。如需修改报价、车辆或简介，请前往「我的 → 编辑资料」。
+          </p>
+          <Button size="lg" className="w-full" onClick={onClose}>
+            我知道了
+          </Button>
+        </div>
+      </Modal>
+    );
+  }
+
+  const toggleTag = (tagVal) => {
+    setSelectedTags((prev) =>
+      prev.includes(tagVal) ? prev.filter((t) => t !== tagVal) : [...prev, tagVal]
+    );
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const upgraded = await onUpgradeToGuide({
+        full_name: fullName,
+        id_number: idNumber,
+        residency_type: residencyType,
+        city,
+        daily_rate: Number(dailyRate),
+        has_car: hasCar === 'true',
+        vehicle_model: vehicleModel,
+        driver_license: driverLicense,
+        languages,
+        tags: selectedTags,
+        tagline,
+        bio,
+        bank_name: bankName,
+        card_number: cardNumber,
+        holder_name: holderName
+      });
+      setUpgradedResult(upgraded);
+    } catch (err) {
+      setErrorMsg(err?.message || '资质认证提交失败，请检查填写内容');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (upgradedResult) {
+    return (
+      <Modal
+        title="恭喜您通过严格认证，正式升级为地陪！"
+        subtitle="您的账号已永久变更为认证地陪，并绑定全站唯一地陪编号"
+        maxWidth="max-w-md"
+        onClose={onFinishUpgrade}
+      >
+        <div className="text-center space-y-5 py-2">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-8 h-8" />
+          </div>
+
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-teal-50 to-sky-50 border border-teal-200 space-y-1">
+            <p className="text-xs text-slate-500">已绑定全站唯一地陪编号</p>
+            <div className="flex items-center justify-center gap-2">
+              <span className="text-2xl font-mono font-bold tracking-wider text-teal-700">
+                {upgradedResult.guide_code}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(upgradedResult.guide_code);
+                  setCopied(true);
+                }}
+                className="p-1.5 rounded-lg bg-white hover:bg-teal-100 text-teal-700 border border-teal-200 transition"
+                title="复制地陪编号"
+              >
+                <Copy className="w-4 h-4" />
+              </button>
+            </div>
+            {copied && <p className="text-[11px] text-emerald-600 font-medium">已复制到剪贴板！</p>}
+            <p className="text-[11px] font-mono text-slate-400 pt-1">
+              关联档案 ID：{upgradedResult.linked_guide_id}
+            </p>
+          </div>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            您的个人主页已全面升级为<strong>认证地陪工作台</strong>，后续登录时请使用「认证兼职地陪 + 专属地陪编号」进行校验。
+          </p>
+
+          <Button size="lg" className="w-full" onClick={onFinishUpgrade}>
+            进入我的地陪工作台
+          </Button>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
-    <Modal title="兼职地陪入驻申请" subtitle="提交后将写入 Supabase guides 数据表" onClose={onClose}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const carBool = hasCar === 'true';
-          onSubmit({
-            full_name: fullName,
-            city,
-            country: CITY_COUNTRY_MAP[city] || '海外',
-            avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-            daily_rate: Number(dailyRate),
-            has_car: carBool,
-            vehicle_model: carBool ? vehicleModel : '公共交通/徒步向导',
-            languages: languages.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-            tags: carBool ? ['司机兼导游', '资深吃货'] : ['摄影达人', '资深吃货'],
-            tagline: '新晋认证兼职地陪',
-            bio
-          });
-        }}
-        className="space-y-4"
-      >
-        <div className="grid grid-cols-2 gap-4">
-          <InputField label="你的称呼" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="例如：Leo 林同学" />
-          <SelectField label="常驻城市" value={city} onChange={(e) => setCity(e.target.value)} options={CITY_OPTIONS} />
+    <Modal
+      title="兼职地陪严格资质认证"
+      subtitle="认证通过后账号将永久升级为认证地陪，并绑定全站唯一地陪编号与收款银行卡"
+      maxWidth="max-w-xl"
+      onClose={onClose}
+    >
+      {errorMsg && (
+        <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-600 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
         </div>
-        <div className="grid grid-cols-2 gap-4">
-          <InputField label="日薪报价 (USD/天)" type="number" required min={30} value={dailyRate} onChange={(e) => setDailyRate(e.target.value)} />
-          <SelectField
-            label="是否自有车辆"
-            value={hasCar}
-            onChange={(e) => setHasCar(e.target.value)}
-            options={[
-              { value: 'true', label: '有车 (兼职司机+向导)' },
-              { value: 'false', label: '无车 (公共交通/徒步)' }
-            ]}
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200/70 space-y-3">
+          <p className="text-xs font-bold text-sky-900">一、实名与当地合法居留资质核验</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <InputField
+              label="真实姓名 / 对外称呼"
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+            />
+            <InputField
+              label="护照号 / 身份证号"
+              required
+              value={idNumber}
+              onChange={(e) => setIdNumber(e.target.value)}
+              placeholder="用于实名核验与安全备案"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <SelectField
+              label="当地合法身份类型"
+              value={residencyType}
+              onChange={(e) => setResidencyType(e.target.value)}
+              options={[
+                { value: '永久居民 (PR) / 当地公民', label: '永久居民 (PR) / 当地公民' },
+                { value: '工作签证 (Work Visa)', label: '合法工作签证 (Work Visa)' },
+                { value: '留学生签证 (Student Visa)', label: '在读留学生签证' }
+              ]}
+            />
+            <SelectField
+              label="常驻服务城市"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              options={CITY_OPTIONS}
+            />
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-200/70 space-y-3">
+          <p className="text-xs font-bold text-teal-900">二、向导服务与车辆资质</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <InputField
+              label="日薪报价 (USD/天)"
+              type="number"
+              required
+              min={30}
+              value={dailyRate}
+              onChange={(e) => setDailyRate(e.target.value)}
+            />
+            <SelectField
+              label="是否提供车辆服务"
+              value={hasCar}
+              onChange={(e) => setHasCar(e.target.value)}
+              options={[
+                { value: 'true', label: '有车 (兼职司机+向导)' },
+                { value: 'false', label: '无车 (公共交通/徒步向导)' }
+              ]}
+            />
+          </div>
+
+          {hasCar === 'true' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <InputField
+                label="车型与保险说明"
+                required
+                value={vehicleModel}
+                onChange={(e) => setVehicleModel(e.target.value)}
+              />
+              <InputField
+                label="当地有效驾照编号"
+                required
+                value={driverLicense}
+                onChange={(e) => setDriverLicense(e.target.value)}
+                placeholder="有车地陪必填本地驾照号"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <InputField
+              label="掌握语言 (逗号分隔)"
+              required
+              value={languages}
+              onChange={(e) => setLanguages(e.target.value)}
+            />
+            <InputField
+              label="个人亮点标语"
+              value={tagline}
+              onChange={(e) => setTagline(e.target.value)}
+              placeholder="如：旅居奥克兰6年 · 兼职摄影向导"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">服务技能标签</label>
+            <div className="flex flex-wrap gap-1.5">
+              {TAG_OPTIONS.map((tag) => {
+                const selected = selectedTags.includes(tag.value);
+                return (
+                  <button
+                    type="button"
+                    key={tag.value}
+                    onClick={() => toggleTag(tag.value)}
+                    className={\`px-3 py-1.5 rounded-xl text-xs font-semibold border transition \${
+                      selected
+                        ? 'bg-teal-50 border-teal-400 text-teal-800'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }\`}
+                  >
+                    {tag.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <TextareaField
+            label="个人带玩经验与特色介绍"
+            rows={2}
+            required
+            value={bio}
+            onChange={(e) => setBio(e.target.value)}
+            placeholder="详细介绍你熟悉的路线、摄影或美食强项..."
           />
         </div>
-        {hasCar === 'true' && (
-          <InputField label="车型说明" value={vehicleModel} onChange={(e) => setVehicleModel(e.target.value)} />
-        )}
-        <InputField label="掌握语言" required value={languages} onChange={(e) => setLanguages(e.target.value)} />
-        <TextareaField label="个人带玩优势" required value={bio} onChange={(e) => setBio(e.target.value)} />
-        <Button type="submit" size="lg" className="w-full">提交认证并立即上架</Button>
+
+        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-3">
+          <p className="text-xs font-bold text-amber-900">三、绑定收款与提现银行卡（必填）</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <InputField
+              label="持卡人姓名"
+              required
+              value={holderName}
+              onChange={(e) => setHolderName(e.target.value)}
+            />
+            <InputField
+              label="开户银行"
+              required
+              value={bankName}
+              onChange={(e) => setBankName(e.target.value)}
+              placeholder="如：ANZ / 招商银行"
+            />
+            <InputField
+              label="银行卡号"
+              required
+              value={cardNumber}
+              onChange={(e) => setCardNumber(e.target.value)}
+              placeholder="输入有效银行卡号"
+            />
+          </div>
+        </div>
+
+        <Button type="submit" size="lg" disabled={submitting} className="w-full">
+          {submitting ? '正在核验资质并生成唯一地陪编号...' : '提交严格认证并永久升级为地陪'}
+        </Button>
       </form>
+    </Modal>
+  );
+}
+`,
+
+  'src/components/modals/DirectChatModal.jsx': `import React, { useState } from 'react';
+import { Send } from 'lucide-react';
+import Modal from '../ui/Modal';
+import Button from '../ui/Button';
+
+export default function DirectChatModal({ targetUser, messages = [], onSendMessage, onClose }) {
+  const [text, setText] = useState('');
+
+  if (!targetUser) return null;
+
+  return (
+    <Modal
+      title={\`私聊 \${targetUser.name}\`}
+      subtitle={\`身份：\${targetUser.role === 'guide' ? '认证兼职地陪' : '自由行旅客'} · \${targetUser.city || '自由行社区'}\`}
+      maxWidth="max-w-md"
+      onClose={onClose}
+    >
+      <div className="space-y-4">
+        <div className="h-64 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
+          {messages.length === 0 ? (
+            <p className="text-center text-xs text-slate-400 py-20">
+              发送第一条站内私信，与 {targetUser.name} 交流行程或约伴吧~
+            </p>
+          ) : (
+            messages.map((m, idx) => (
+              <div key={idx} className={\`flex \${m.sender === 'me' ? 'justify-end' : 'justify-start'}\`}>
+                <div
+                  className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed \${
+                    m.sender === 'me'
+                      ? 'bg-teal-500 text-white rounded-br-none'
+                      : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
+                  }\`}
+                >
+                  {m.text}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!text.trim()) return;
+            onSendMessage(text.trim());
+            setText('');
+          }}
+          className="flex gap-2"
+        >
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="输入私聊消息..."
+            className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-teal-500"
+          />
+          <Button type="submit">
+            <Send className="w-3.5 h-3.5" />
+            <span>发送</span>
+          </Button>
+        </form>
+      </div>
     </Modal>
   );
 }
@@ -3457,19 +4967,61 @@ export function PostBountyModal({ onSubmit, onClose }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmit({ traveler_name: '我 (当前旅客)', title, city, travel_dates: travelDates, budget: Number(budget), requirements, description });
+          onSubmit({
+            traveler_name: '我 (当前旅客)',
+            title,
+            city,
+            travel_dates: travelDates,
+            budget: Number(budget),
+            requirements,
+            description
+          });
         }}
         className="space-y-4"
       >
-        <InputField label="悬赏标题" required value={title} onChange={(e) => setTitle(e.target.value)} />
+        <InputField
+          label="悬赏标题"
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="例如：8月中旬奥克兰周边3日自驾，招募兼职司机导游"
+        />
         <div className="grid grid-cols-2 gap-4">
-          <SelectField label="目的地城市" value={city} onChange={(e) => setCity(e.target.value)} options={CITY_OPTIONS} />
-          <InputField label="总预算 (USD)" type="number" required value={budget} onChange={(e) => setBudget(e.target.value)} />
+          <SelectField
+            label="目的地城市"
+            value={city}
+            onChange={(e) => setCity(e.target.value)}
+            options={CITY_OPTIONS.map((c) => ({ value: c.value, label: c.value }))}
+          />
+          <InputField
+            label="总预算 (USD)"
+            type="number"
+            required
+            value={budget}
+            onChange={(e) => setBudget(e.target.value)}
+          />
         </div>
-        <InputField label="出行日期" required value={travelDates} onChange={(e) => setTravelDates(e.target.value)} />
-        <InputField label="技能要求" value={requirements} onChange={(e) => setRequirements(e.target.value)} />
-        <TextareaField label="详细行程想法" required value={description} onChange={(e) => setDescription(e.target.value)} />
-        <Button type="submit" size="lg" className="w-full">发布悬赏</Button>
+        <InputField
+          label="出行日期与天数"
+          required
+          value={travelDates}
+          onChange={(e) => setTravelDates(e.target.value)}
+        />
+        <InputField
+          label="地陪技能要求"
+          value={requirements}
+          onChange={(e) => setRequirements(e.target.value)}
+        />
+        <TextareaField
+          label="详细行程想法与人数"
+          required
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="描述出行人数、想去的小众景点..."
+        />
+        <Button type="submit" size="lg" className="w-full">
+          发布悬赏并推送给当地地陪
+        </Button>
       </form>
     </Modal>
   );
@@ -3481,18 +5033,48 @@ export function SubmitBidModal({ bounty, onSubmit, onClose }) {
   const [pitch, setPitch] = useState('');
 
   return (
-    <Modal title="地陪抢单与方案投递" maxWidth="max-w-md" onClose={onClose}>
+    <Modal
+      title="地陪抢单与方案投递"
+      subtitle={\`响应悬赏：\${bounty.title} (预算 $\${bounty.budget})\`}
+      maxWidth="max-w-md"
+      onClose={onClose}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmit({ guide_id: 'g-current', guide_name: guideName, guide_rating: 5.0, proposed_price: Number(proposedPrice), pitch });
+          onSubmit({
+            guide_id: 'g-current',
+            guide_name: guideName,
+            guide_rating: 5.0,
+            proposed_price: Number(proposedPrice),
+            pitch
+          });
         }}
         className="space-y-4"
       >
-        <InputField label="地陪称呼" required value={guideName} onChange={(e) => setGuideName(e.target.value)} />
-        <InputField label="你的总报价 (USD)" type="number" required value={proposedPrice} onChange={(e) => setProposedPrice(e.target.value)} />
-        <TextareaField label="行程规划与接单优势" required value={pitch} onChange={(e) => setPitch(e.target.value)} />
-        <Button type="submit" size="lg" className="w-full">发送报价方案</Button>
+        <InputField
+          label="地陪名片称呼"
+          required
+          value={guideName}
+          onChange={(e) => setGuideName(e.target.value)}
+        />
+        <InputField
+          label="你的总报价 (USD)"
+          type="number"
+          required
+          value={proposedPrice}
+          onChange={(e) => setProposedPrice(e.target.value)}
+        />
+        <TextareaField
+          label="简易行程规划与接单优势"
+          required
+          value={pitch}
+          onChange={(e) => setPitch(e.target.value)}
+          placeholder="介绍你的车型、时间安排建议..."
+        />
+        <Button type="submit" size="lg" className="w-full">
+          发送报价方案
+        </Button>
       </form>
     </Modal>
   );
@@ -3500,7 +5082,7 @@ export function SubmitBidModal({ bounty, onSubmit, onClose }) {
 `,
 
   'src/components/modals/OtherModals.jsx': `import React, { useState } from 'react';
-import { X, Database } from 'lucide-react';
+import { Database, X } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatters';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
@@ -3520,7 +5102,8 @@ export function PostForumModal({ onSubmit, onClose }) {
           e.preventDefault();
           onSubmit({
             author_name: '自由行探索者',
-            author_avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+            author_avatar:
+              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
             author_role: 'traveler',
             linked_guide_id: null,
             city,
@@ -3532,7 +5115,13 @@ export function PostForumModal({ onSubmit, onClose }) {
         }}
         className="space-y-4"
       >
-        <InputField label="文章标题" required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="输入攻略或游记标题..." />
+        <InputField
+          label="文章标题"
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="输入攻略或游记标题..."
+        />
         <div className="grid grid-cols-2 gap-4">
           <InputField label="关联城市" value={city} onChange={(e) => setCity(e.target.value)} />
           <SelectField
@@ -3546,8 +5135,17 @@ export function PostForumModal({ onSubmit, onClose }) {
             ]}
           />
         </div>
-        <TextareaField label="正文内容" rows={4} required value={content} onChange={(e) => setContent(e.target.value)} />
-        <Button type="submit" size="lg" className="w-full">立即发布</Button>
+        <TextareaField
+          label="正文内容"
+          rows={4}
+          required
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="分享你的旅行经验或向当地地陪提问..."
+        />
+        <Button type="submit" size="lg" className="w-full">
+          立即发布
+        </Button>
       </form>
     </Modal>
   );
@@ -3561,10 +5159,10 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
 
   return (
     <Modal
-      title={isGuide ? '我接过的所有托管订单' : '我的资金托管订单'}
+      title={isGuide ? \`我的接单记录 (\${user.guide_code || '认证地陪'})\` : '我的资金托管订单'}
       subtitle={
         isGuide
-          ? '地陪仅可查看接单状态，订单完成后由旅客端进行服务评分与资金解冻'
+          ? '此处展示关联您专属地陪编号的所有历史与进行中接单'
           : '行程结束后确认并评分，低分评价将实时触发地陪信用降权机制'
       }
       maxWidth="max-w-xl"
@@ -3572,7 +5170,7 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
     >
       <div className="space-y-4">
         {visibleBookings.length === 0 ? (
-          <p className="text-center text-sm text-slate-400 py-8">暂无相关订单</p>
+          <p className="text-center text-sm text-slate-400 py-8">暂无相关订单记录</p>
         ) : (
           visibleBookings.map((ord) => (
             <div key={ord.id} className="p-4 rounded-2xl border border-teal-100 bg-sky-50/30">
@@ -3581,12 +5179,16 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                   <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
                   <h4 className="font-bold text-sm text-slate-900 mt-0.5">
                     {isGuide
-                      ? \`\${ord.city}行程 · 旅客：\${ord.traveler_name || '自由行旅客'}\`
+                      ? \`\${ord.city}地陪接单 · 预约旅客：\${ord.traveler_name || '自由行旅客'}\`
                       : \`\${ord.city}地陪服务 · \${ord.guide_name}\`}
                   </h4>
                 </div>
-                <Badge tone={ord.status === 'escrow_held' ? 'amber' : 'emerald'}>
-                  {ord.status === 'escrow_held' ? '资金平台托管中' : '已完成并结算'}
+                <Badge tone={ord.status === 'escrow_held' ? 'amber' : ord.status === 'in_progress' ? 'sky' : 'emerald'}>
+                  {ord.status === 'escrow_held'
+                    ? '资金平台托管中'
+                    : ord.status === 'in_progress'
+                    ? '服务进行中'
+                    : '已完成并结算'}
                 </Badge>
               </div>
               <p className="text-xs text-slate-600 mb-3">
@@ -3594,11 +5196,12 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                 <strong className="text-teal-700 ml-1">{formatCurrency(ord.total_amount)}</strong>
               </p>
 
-              {ord.status === 'escrow_held' ? (
+              {ord.status !== 'completed' ? (
                 isGuide ? (
-                  <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-500">
-                    <span>行程结束后由旅客端确认并评分</span>
-                    <Badge tone="slate">仅旅客可评分</Badge>
+                  <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
+                    {ord.status === 'escrow_held'
+                      ? '待到约定日期在个人主页签到出发，行程结束由旅客确认评分后结算。'
+                      : '行程服务进行中，完成后由预约旅客确认并评价。'}
                   </div>
                 ) : (
                   <div className="pt-3 border-t border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3607,12 +5210,7 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                       <Button size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 5)}>
                         满意 (5.0分)
                       </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}
-                        title="演示低于4.0分自动限制接单"
-                      >
+                      <Button variant="danger" size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}>
                         差评 (1.0分)
                       </Button>
                     </div>
@@ -3620,8 +5218,8 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
                 )
               ) : (
                 <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
-                  {isGuide ? '旅客评价：' : '已提交评价：'}
-                  <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong> (已同步更新地陪权重)
+                  {isGuide ? '旅客评分：' : '已提交评价：'}
+                  <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>（资金已结算）
                 </div>
               )}
             </div>
@@ -3634,11 +5232,26 @@ export function OrdersEscrowModal({ user, bookings, onRateOrder, onClose }) {
 
 export function SupabaseInspectorDrawer({ onClose }) {
   const tables = [
-    { name: 'guides', desc: '兼职地陪服务名片表', columns: 'id, user_id, full_name, city, country, rating, review_count, daily_rate, has_car, vehicle_model, languages[], tags[], status' },
-    { name: 'bookings', desc: '资金托管订单与评分表', columns: 'id, traveler_id, guide_id, start_date, days, total_amount, status (escrow_held | completed), rating_given' },
-    { name: 'bounties & bounty_bids', desc: 'C2B 游客悬赏与抢单报价表', columns: 'id, traveler_id, title, city, travel_dates, budget, requirements, status | bid_id, bounty_id, guide_id, proposed_price, pitch' },
-    { name: 'forum_posts & post_comments', desc: '互动社区游记与地陪导流表', columns: 'id, author_id, author_role, linked_guide_id, city, category, title, content, likes_count' },
-    { name: 'official_destinations', desc: '官方全球目的地百科表', columns: 'id, city, country, best_months[], season_summary, festivals (jsonb), essential_tips' }
+    {
+      name: 'profiles & guides',
+      desc: '用户档案（含 linked_guide_id 与唯一地陪编号）',
+      columns: 'id, email, name, role, guide_code, linked_guide_id, bank_name, bank_card_number, id_number, residency_type'
+    },
+    {
+      name: 'bookings',
+      desc: '资金托管订单与评分表',
+      columns: 'id, traveler_id, guide_id, start_date, days, total_amount, status (escrow_held | in_progress | completed), rating_given'
+    },
+    {
+      name: 'bounties & bounty_bids',
+      desc: 'C2B 游客悬赏与地陪抢单报价表',
+      columns: 'id, traveler_id, title, city, travel_dates, budget, requirements, status'
+    },
+    {
+      name: 'forum_posts & post_comments',
+      desc: '互动社区游记与地陪导流表',
+      columns: 'id, author_id, author_role, linked_guide_id, city, category, title, content, likes_count'
+    }
   ];
 
   return (
@@ -3652,20 +5265,16 @@ export function SupabaseInspectorDrawer({ onClose }) {
               </div>
               <div>
                 <h3 className="font-bold text-base text-slate-900">Supabase 后端接口与 Schema 检视</h3>
-                <p className="text-[11px] text-slate-500">已按业务领域拆分为独立 Service 仓库</p>
+                <p className="text-[11px] text-slate-500">已接入真实 Supabase Auth 与 profiles.linked_guide_id 同步</p>
               </div>
             </div>
-            <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500">
+            <button
+              onClick={onClose}
+              className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
-
-          <div className="mt-5 p-4 rounded-2xl bg-sky-50/80 border border-sky-200/80 text-xs text-slate-700 space-y-2">
-            <p className="font-bold text-sky-900">分层接入指引：</p>
-            <p>1. 在 <code className="bg-white px-1.5 py-0.5 rounded border">src/config/supabase.js</code> 取消注释初始化客户端。</p>
-            <p>2. 分别在 <code className="bg-white px-1.5 py-0.5 rounded border">src/services/</code> 下的各个领域服务文件中替换 TODO 注释即可。</p>
-          </div>
-
           <div className="mt-6 space-y-3">
             <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">建议创建的 Supabase 数据表</h4>
             {tables.map((tbl) => (
@@ -3679,8 +5288,9 @@ export function SupabaseInspectorDrawer({ onClose }) {
             ))}
           </div>
         </div>
-
-        <Button variant="dark" onClick={onClose} className="mt-6 w-full py-2.5">关闭检视器</Button>
+        <Button variant="dark" size="lg" onClick={onClose} className="mt-6 w-full">
+          关闭检视器
+        </Button>
       </div>
     </div>
   );
@@ -3688,31 +5298,30 @@ export function SupabaseInspectorDrawer({ onClose }) {
 `,
 
   'src/components/modals/AuthModal.jsx': `import React, { useState } from 'react';
-import { User, Briefcase, KeyRound, AlertCircle, CheckCircle2, Copy } from 'lucide-react';
+import { Compass, UserCheck, ShieldCheck, KeyRound, CheckCircle2, Copy, AlertCircle, Database } from 'lucide-react';
 import { CITY_OPTIONS } from '../../constants/options';
+import { isSupabaseConfigured } from '../../config/supabase';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import { InputField, SelectField } from '../ui/FormField';
 
 export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClose }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
-  const [role, setRole] = useState('traveler');
+  const [role, setRole] = useState('traveler'); // 'traveler' | 'guide'
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('traveler@travelcompanion.demo');
   const [password, setPassword] = useState('123456');
-  const [name, setName] = useState('');
-  const [city, setCity] = useState('奥克兰');
   const [guideCode, setGuideCode] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
+  const [city, setCity] = useState('奥克兰');
   const [submitting, setSubmitting] = useState(false);
-
-  // 新注册地陪成功后展示专属编号卡片
-  const [issuedGuideUser, setIssuedGuideUser] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [registeredGuideInfo, setRegisteredGuideInfo] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  const handleRoleChange = (nextRole) => {
+  const handleSelectRole = (nextRole) => {
     setRole(nextRole);
     setErrorMsg('');
-    if (authMode === 'login') {
+    if (authMode === 'login' && !isSupabaseConfigured) {
       if (nextRole === 'guide') {
         setEmail('guide@travelcompanion.demo');
         setGuideCode('GD-2026-0101');
@@ -3720,19 +5329,21 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         setEmail('traveler@travelcompanion.demo');
         setGuideCode('');
       }
+    } else if (authMode === 'login') {
+      setGuideCode('');
     }
   };
 
-  const handleModeChange = (nextMode) => {
+  const handleSwitchMode = (nextMode) => {
     setAuthMode(nextMode);
     setErrorMsg('');
+    setRegisteredGuideInfo(null);
     if (nextMode === 'register') {
-      setEmail('');
       setName('');
-      setGuideCode('');
+      setEmail('');
+      setPassword('');
     } else {
-      setEmail(role === 'guide' ? 'guide@travelcompanion.demo' : 'traveler@travelcompanion.demo');
-      setGuideCode(role === 'guide' ? 'GD-2026-0101' : '');
+      handleSelectRole(role);
     }
   };
 
@@ -3742,11 +5353,14 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
     setSubmitting(true);
     try {
       if (authMode === 'login') {
-        await onLogin({ email, role, guideCode });
+        await onLogin({ email, password, role, guideCode });
       } else {
-        const createdUser = await onRegister({ email, name, role, city });
-        if (createdUser?.role === 'guide') {
-          setIssuedGuideUser(createdUser);
+        const createdUser = await onRegister({ email, password, name, role, city });
+        if (createdUser.role === 'guide') {
+          setRegisteredGuideInfo(createdUser);
+        } else if (createdUser.needsEmailConfirm) {
+          setAuthMode('login');
+          setErrorMsg('注册成功！请先前往您的邮箱点击确认链接，然后在此输入密码登录。');
         } else {
           onFinishRegister();
         }
@@ -3758,12 +5372,11 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
     }
   };
 
-  // 注册为地陪成功后的专属编号颁发提示页
-  if (issuedGuideUser) {
+  if (registeredGuideInfo) {
     return (
       <Modal
-        title="地陪注册成功！"
-        subtitle="系统已为您颁发全站唯一的专属地陪编号"
+        title="兼职地陪注册成功！"
+        subtitle="请务必保存您的全站唯一地陪编号，用于后续登录验证"
         maxWidth="max-w-md"
         onClose={onFinishRegister}
       >
@@ -3773,15 +5386,15 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           </div>
 
           <div className="p-4 rounded-2xl bg-gradient-to-br from-teal-50 to-sky-50 border border-teal-200">
-            <p className="text-xs text-slate-500 mb-1">您的专属唯一地陪编号（请务必牢记）</p>
+            <p className="text-xs text-slate-500 mb-1">您的专属唯一地陪编号</p>
             <div className="flex items-center justify-center gap-2">
               <span className="text-2xl font-mono font-bold tracking-wider text-teal-700">
-                {issuedGuideUser.guide_code}
+                {registeredGuideInfo.guide_code}
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard?.writeText(issuedGuideUser.guide_code);
+                  navigator.clipboard?.writeText(registeredGuideInfo.guide_code);
                   setCopied(true);
                 }}
                 className="p-1.5 rounded-lg bg-white hover:bg-teal-100 text-teal-700 border border-teal-200 transition"
@@ -3793,12 +5406,12 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
             {copied && <p className="text-[11px] text-emerald-600 mt-1 font-medium">已复制到剪贴板！</p>}
           </div>
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            今后每次以<strong>认证地陪</strong>身份登录时，都必须输入此编号进行身份核验。您也可以在「我的」主页顶部随时查看该编号。
+          <p className="text-xs text-slate-500 leading-relaxed">
+            以后每次以地陪身份登录时，除了输入邮箱和密码外，<strong>必须输入此唯一地陪编号</strong>进行身份关联校验。
           </p>
 
           <Button size="lg" className="w-full" onClick={onFinishRegister}>
-            我已记下编号，进入地陪主页
+            进入我的地陪主页
           </Button>
         </div>
       </Modal>
@@ -3806,17 +5419,28 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
   }
 
   return (
-    <Modal
-      title={authMode === 'login' ? '登录自由行账号' : '注册自由行新账号'}
-      subtitle="已预留 Supabase Auth 与地陪编号唯一校验接口"
-      maxWidth="max-w-md"
-      onClose={onClose}
-    >
-      {/* 登录 / 注册 顶部切换栏 */}
-      <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl mb-5">
+    <Modal maxWidth="max-w-md" onClose={onClose}>
+      <div className="text-center -mt-2 mb-4">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-400 to-sky-500 text-white flex items-center justify-center mx-auto mb-3 shadow-md shadow-teal-500/20">
+          <Compass className="w-6 h-6" />
+        </div>
+        <h3 className="text-xl font-bold text-slate-900">
+          {authMode === 'login' ? '登录 自由行 TravelCompanion' : '注册 自由行 新账号'}
+        </h3>
+        <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
+          <Database className={\`w-3 h-3 \${isSupabaseConfigured ? 'text-emerald-500' : 'text-amber-500'}\`} />
+          <span>
+            {isSupabaseConfigured
+              ? 'Supabase Auth 实时云端连接已激活'
+              : '当前为本地演示模式（配置 .env.local 后自动连云端）'}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl mb-4">
         <button
           type="button"
-          onClick={() => handleModeChange('login')}
+          onClick={() => handleSwitchMode('login')}
           className={\`py-2 rounded-xl text-xs font-bold transition \${
             authMode === 'login' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }\`}
@@ -3825,7 +5449,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </button>
         <button
           type="button"
-          onClick={() => handleModeChange('register')}
+          onClick={() => handleSwitchMode('register')}
           className={\`py-2 rounded-xl text-xs font-bold transition \${
             authMode === 'register' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }\`}
@@ -3834,36 +5458,29 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </button>
       </div>
 
-      {/* 身份选择 */}
-      <div className="grid grid-cols-2 gap-3 mb-5">
+      <div className="grid grid-cols-2 gap-2.5 mb-4">
         <button
           type="button"
-          onClick={() => handleRoleChange('traveler')}
+          onClick={() => handleSelectRole('traveler')}
           className={\`p-3 rounded-2xl border text-left transition \${
-            role === 'traveler'
-              ? 'bg-sky-50 border-sky-400 text-sky-900 shadow-sm'
-              : 'bg-white border-slate-200 text-slate-600 hover:border-teal-200'
+            role === 'traveler' ? 'bg-sky-50 border-sky-400 text-sky-900 shadow-sm' : 'bg-white border-slate-200 text-slate-600'
           }\`}
         >
-          <User className="w-4 h-4 text-sky-500 mb-1" />
+          <UserCheck className={\`w-4 h-4 mb-1 \${role === 'traveler' ? 'text-sky-600' : 'text-slate-400'}\`} />
           <div className="text-xs font-bold">自由行游客</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">预约地陪 · 订单评价</div>
+          <div className="text-[10px] opacity-75">约地陪 · 发悬赏 · 评价</div>
         </button>
 
         <button
           type="button"
-          onClick={() => handleRoleChange('guide')}
+          onClick={() => handleSelectRole('guide')}
           className={\`p-3 rounded-2xl border text-left transition \${
-            role === 'guide'
-              ? 'bg-teal-50 border-teal-400 text-teal-900 shadow-sm'
-              : 'bg-white border-slate-200 text-slate-600 hover:border-teal-200'
+            role === 'guide' ? 'bg-teal-50 border-teal-400 text-teal-900 shadow-sm' : 'bg-white border-slate-200 text-slate-600'
           }\`}
         >
-          <Briefcase className="w-4 h-4 text-teal-500 mb-1" />
+          <ShieldCheck className={\`w-4 h-4 mb-1 \${role === 'guide' ? 'text-teal-600' : 'text-slate-400'}\`} />
           <div className="text-xs font-bold">认证兼职地陪</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {authMode === 'login' ? '需凭专属地陪编号登录' : '注册即颁发唯一编号'}
-          </div>
+          <div className="text-[10px] opacity-75">专属地陪编号 · 接单提现</div>
         </button>
       </div>
 
@@ -3874,24 +5491,32 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3.5">
         {authMode === 'register' && (
-          <InputField
-            label="您的称呼 / 昵称"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={role === 'guide' ? '例如：Alex 奥克兰地陪' : '例如：旅行小达人'}
-          />
+          <>
+            <InputField
+              label={role === 'guide' ? '地陪对外称呼' : '旅客昵称'}
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={role === 'guide' ? '例如：Leo 林同学' : '例如：旅行小达人'}
+            />
+            <SelectField
+              label={role === 'guide' ? '常驻服务城市' : '常驻城市'}
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              options={CITY_OPTIONS}
+            />
+          </>
         )}
 
         <InputField
-          label="邮箱账号"
+          label="邮箱地址"
           type="email"
           required
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          placeholder="请输入邮箱..."
+          placeholder="请输入邮箱账号"
         />
 
         <InputField
@@ -3900,133 +5525,42 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           required
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="请输入密码..."
+          placeholder="至少 6 位密码"
         />
 
-        {/* 地陪登录时：强制填写专属地陪编号 */}
         {authMode === 'login' && role === 'guide' && (
-          <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800">
-              <KeyRound className="w-3.5 h-3.5 text-teal-600" />
-              <span>专属地陪编号校验 *</span>
-            </div>
+          <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-1.5">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+              <span>专属地陪编号（必填校验）*</span>
+            </label>
             <input
               type="text"
               required
               value={guideCode}
-              onChange={(e) => setGuideCode(e.target.value)}
-              placeholder="请输入地陪编号，如：GD-2026-0101"
-              className="w-full bg-white border border-teal-200 rounded-xl px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-teal-500"
+              onChange={(e) => setGuideCode(e.target.value.toUpperCase())}
+              placeholder="例如：GD-2026-0101"
+              className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-teal-500"
             />
-            <p className="text-[11px] text-teal-700/80">
-              演示地陪账号：<code className="bg-white px-1 rounded">guide@travelcompanion.demo</code> / 编号：<code className="bg-white px-1 rounded">GD-2026-0101</code>
-            </p>
           </div>
         )}
 
-        {/* 地陪注册时：选择常驻城市并告知编号规则 */}
         {authMode === 'register' && role === 'guide' && (
-          <>
-            <SelectField
-              label="常驻服务城市"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              options={CITY_OPTIONS}
-            />
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
-              注册为地陪后，系统将自动为您分配一个<strong>全站唯一的地陪编号</strong>，今后登录地陪端必须使用该编号验证身份。
-            </div>
-          </>
+          <div className="p-3 rounded-2xl bg-teal-50/70 border border-teal-200 text-[11px] text-teal-800">
+            注册地陪账号后，系统将自动为您生成并绑定全站唯一的 <strong>地陪编号 (GD-2026-XXXX)</strong>。
+          </div>
         )}
 
-        <Button type="submit" size="lg" disabled={submitting} className="w-full">
+        <Button type="submit" size="lg" disabled={submitting} className="w-full mt-1">
           {submitting
             ? '正在处理...'
             : authMode === 'login'
-            ? \`登录（\${role === 'guide' ? '认证地陪' : '自由行游客'}）\`
-            : \`立即注册（\${role === 'guide' ? '颁发唯一地陪编号' : '自由行游客'}）\`}
-        </Button>
-      </form>
-    </Modal>
-  );
-}
-`,
-
-  'src/components/modals/DirectChatModal.jsx': `import React, { useState } from 'react';
-import { Send } from 'lucide-react';
-import Modal from '../ui/Modal';
-import Button from '../ui/Button';
-import Badge from '../ui/Badge';
-
-/**
- * 通用站内私聊弹窗（支持与任意地陪或社区评论者/游客一对一聊天）
- * TODO: 接入 Supabase Realtime 时订阅 public.messages 表
- */
-export default function DirectChatModal({ targetUser, messages = [], onSendMessage, onClose }) {
-  const [text, setText] = useState('');
-
-  if (!targetUser) return null;
-
-  return (
-    <Modal maxWidth="max-w-lg" onClose={onClose}>
-      <div className="flex items-center gap-3 -mt-2 mb-4 pb-4 border-b border-slate-100">
-        <img
-          src={targetUser.avatar_url}
-          alt={targetUser.name}
-          className="w-12 h-12 rounded-2xl object-cover border border-teal-100 bg-teal-50"
-        />
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="font-bold text-base text-slate-900">{targetUser.name}</h3>
-            <Badge tone={targetUser.role === 'guide' ? 'teal' : 'sky'}>
-              {targetUser.role === 'guide' ? '认证地陪' : '社区用户'}
-            </Badge>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">{targetUser.city} · 站内私聊通道</p>
-        </div>
-      </div>
-
-      <div className="h-64 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70 mb-4">
-        {messages.length === 0 ? (
-          <p className="text-center text-xs text-slate-400 py-20">
-            打个招呼吧！消息记录将自动保存至「我的 → 联系人」中
-          </p>
-        ) : (
-          messages.map((m, idx) => (
-            <div key={idx} className={\`flex \${m.sender === 'me' ? 'justify-end' : 'justify-start'}\`}>
-              <div
-                className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed \${
-                  m.sender === 'me'
-                    ? 'bg-gradient-to-r from-teal-500 to-sky-500 text-white rounded-br-none'
-                    : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
-                }\`}
-              >
-                {m.text}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!text.trim()) return;
-          onSendMessage(text.trim());
-          setText('');
-        }}
-        className="flex gap-2"
-      >
-        <input
-          type="text"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={\`发私信给 \${targetUser.name}...\`}
-          className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-teal-500"
-        />
-        <Button type="submit">
-          <Send className="w-3.5 h-3.5" />
-          <span>发送</span>
+            ? role === 'guide'
+              ? '核验地陪编号并登录'
+              : '立即登录'
+            : role === 'guide'
+            ? '注册并生成唯一地陪编号'
+            : '完成注册'}
         </Button>
       </form>
     </Modal>
@@ -4089,7 +5623,6 @@ function AppContent() {
     login,
     register,
     logout,
-    switchDemoRole,
     viewedPostIds,
     recordPostView,
     contactedGuideIds,
@@ -4097,6 +5630,8 @@ function AppContent() {
     recordContactGuide,
     recordContactUser,
     withdrawBalance,
+    bindBankCard,
+    upgradeToGuide,
     updateUserProfile
   } = useAuth(notify);
 
@@ -4107,10 +5642,9 @@ function AppContent() {
     updateFilter,
     resetFilters,
     filteredGuides,
-    registerGuide,
     syncUpdatedGuide
   } = useGuides(notify);
-  const { bookings, createBooking, rateOrder } = useBookings(notify, syncUpdatedGuide);
+  const { bookings, createBooking, startOrderService, rateOrder } = useBookings(notify, syncUpdatedGuide);
   const {
     bounties,
     setBounties,
@@ -4261,11 +5795,13 @@ function AppContent() {
         {/* 侧边栏导航模式（桌面/平板） */}
         {navLayout === 'sidebar' && (
           <Sidebar
+            user={user}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             collapsed={sidebarCollapsed}
             setCollapsed={setSidebarCollapsed}
             onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+            onGoToProfile={() => setActiveTab('profile')}
           />
         )}
 
@@ -4309,6 +5845,7 @@ function AppContent() {
                 )}
                 {activeTab === 'forum' && (
                   <ForumView
+                    user={user}
                     posts={posts}
                     guides={guides}
                     viewedPostIds={viewedPostIds}
@@ -4319,6 +5856,7 @@ function AppContent() {
                     onSelectGuide={handleSelectGuide}
                     onOpenUserProfile={handleOpenUserProfile}
                     onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onGoToProfile={() => setActiveTab('profile')}
                   />
                 )}
                 {activeTab === 'wiki' && (
@@ -4341,12 +5879,14 @@ function AppContent() {
                     contactedGuideIds={contactedGuideIds}
                     contactedTravelers={contactedTravelers}
                     chatLogs={chatLogs}
+                    onStartOrderService={startOrderService}
                     onRateOrder={rateOrder}
                     onSelectGuide={handleSelectGuide}
                     onStartDirectChat={handleStartDirectChat}
                     onOpenUserProfile={handleOpenUserProfile}
                     onGoToForum={() => setActiveTab('forum')}
-                    onSwitchRole={switchDemoRole}
+                    onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onBindBankCard={bindBankCard}
                     onWithdraw={withdrawBalance}
                     onUpdateProfile={(updates) => updateUserProfile(updates, syncUpdatedGuide)}
                     onLogout={async () => {
@@ -4402,9 +5942,15 @@ function AppContent() {
 
       {selectedGuideModal && (
         <GuideInteractionModal
+          user={user}
           guide={selectedGuideModal.guide}
           initialMode={selectedGuideModal.mode}
           messages={chatLogs[selectedGuideModal.guide.id] || []}
+          onBindBankCard={bindBankCard}
+          onRequireLogin={() => {
+            setSelectedGuideModal(null);
+            setShowAuthModal(true);
+          }}
           onSendMessage={(text) => {
             const gid = selectedGuideModal.guide.id;
             recordContactGuide(gid);
@@ -4430,10 +5976,19 @@ function AppContent() {
 
       {showBecomeGuideModal && (
         <BecomeGuideModal
-          onSubmit={async (data) => {
-            await registerGuide(data);
+          user={user}
+          onRequireLogin={() => {
             setShowBecomeGuideModal(false);
-            setActiveTab('guides');
+            setShowAuthModal(true);
+          }}
+          onUpgradeToGuide={(payload) =>
+            upgradeToGuide(payload, (createdGuide) => {
+              setGuides((prev) => [createdGuide, ...prev]);
+            })
+          }
+          onFinishUpgrade={() => {
+            setShowBecomeGuideModal(false);
+            setActiveTab('profile');
           }}
           onClose={() => setShowBecomeGuideModal(false)}
         />

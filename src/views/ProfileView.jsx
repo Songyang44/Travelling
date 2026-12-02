@@ -13,7 +13,11 @@ import {
   ShieldCheck,
   CreditCard,
   Edit3,
-  Save
+  Save,
+  PlayCircle,
+  Clock,
+  CheckCircle2,
+  Award
 } from 'lucide-react';
 import { CITY_OPTIONS, CITY_COUNTRY_MAP, TAG_OPTIONS } from '../constants/options';
 import { formatCurrency } from '../utils/formatters';
@@ -23,8 +27,8 @@ import { InputField, SelectField, TextareaField } from '../components/ui/FormFie
 
 /**
  * “我的”个人主页视图：
- * - 游客 (traveler)：订单、浏览历史（论坛帖子）、联系人（联系过的地陪们）
- * - 地陪 (guide)：订单、浏览历史（论坛帖子）、联系人（联系过的地陪们）、账户、以及【资料编辑】
+ * - 游客 (traveler)：订单、银行卡支付账户、浏览历史（论坛帖子）、联系人、以及【升级认证为地陪】入口
+ * - 地陪 (guide)：三态接单管理（正在进行 / 即将进行 / 已经完成）、浏览历史、联系人、账户与银行卡提现、以及【资料编辑】
  */
 export default function ProfileView({
   user,
@@ -35,27 +39,60 @@ export default function ProfileView({
   contactedGuideIds,
   contactedTravelers = [],
   chatLogs,
+  onStartOrderService,
   onRateOrder,
   onSelectGuide,
   onStartDirectChat,
   onOpenUserProfile,
   onGoToForum,
-  onSwitchRole,
+  onOpenBecomeGuide,
+  onBindBankCard,
   onWithdraw,
   onUpdateProfile,
   onLogout
 }) {
   const [activeSubTab, setActiveSubTab] = useState('orders');
+  const [guideOrderFilter, setGuideOrderFilter] = useState('in_progress'); // 'in_progress' | 'escrow_held' | 'completed' | 'my_trips'
   const [isSaving, setIsSaving] = useState(false);
+
+  // 银行卡绑定表单状态（游客与地陪通用）
+  const [bankForm, setBankForm] = useState({
+    bank_name: user.bank_card?.bank_name || '',
+    card_number: '',
+    holder_name: user.bank_card?.holder_name || user.name || ''
+  });
+  const [bindingCard, setBindingCard] = useState(false);
 
   const isGuide = user.role === 'guide';
 
-  // 地陪只显示自己接过的所有订单；游客只显示自己的预约订单
-  const displayBookings = isGuide
+  // 地陪自己接过的所有订单
+  const guideReceivedBookings = isGuide
     ? bookings.filter((ord) => ord.guide_id === user.linked_guide_id)
+    : [];
+
+  // 作为出行者预约其他地陪的订单（地陪也可以像其他旅行者一样预约别人带玩）
+  const travelerBookedOrders = bookings.filter(
+    (ord) => ord.traveler_id === user.id && ord.guide_id !== user.linked_guide_id
+  );
+
+  const displayBookings = isGuide
+    ? guideReceivedBookings
     : bookings.filter((ord) => !ord.traveler_id || ord.traveler_id === user.id);
 
-  // 地陪资料编辑表单状态
+  // 地陪三态订单分类统计
+  const ongoingOrders = guideReceivedBookings.filter((o) => o.status === 'in_progress');
+  const upcomingOrders = guideReceivedBookings.filter((o) => o.status === 'escrow_held');
+  const completedOrders = guideReceivedBookings.filter((o) => o.status === 'completed');
+
+  const filteredGuideOrders =
+    guideOrderFilter === 'in_progress'
+      ? ongoingOrders
+      : guideOrderFilter === 'escrow_held'
+      ? upcomingOrders
+      : guideOrderFilter === 'completed'
+      ? completedOrders
+      : travelerBookedOrders;
+
   const [formState, setFormState] = useState({
     name: user.name || '',
     city: user.city || '奥克兰',
@@ -69,7 +106,6 @@ export default function ProfileView({
     bio: user.bio || ''
   });
 
-  // 当切换用户或角色时同步表单初始值
   useEffect(() => {
     setFormState({
       name: user.name || '',
@@ -83,24 +119,33 @@ export default function ProfileView({
       tags: user.tags || ['司机兼导游'],
       bio: user.bio || ''
     });
+    setBankForm({
+      bank_name: user.bank_card?.bank_name || '',
+      card_number: '',
+      holder_name: user.bank_card?.holder_name || user.name || ''
+    });
   }, [user]);
 
   const tabs = [
     { id: 'orders', label: isGuide ? '我的接单' : '我的订单', icon: Receipt, count: displayBookings.length },
+    ...(!isGuide
+      ? [{ id: 'bank_card', label: '银行卡支付', icon: CreditCard, count: user.bank_card ? 1 : 0 }]
+      : []),
     { id: 'history', label: '浏览历史', icon: History, count: viewedPostIds.length },
     { id: 'contacts', label: '联系人', icon: Users, count: contactedGuideIds.length + contactedTravelers.length },
     ...(isGuide
       ? [
-          { id: 'account', label: '账户', icon: Wallet, count: null },
+          { id: 'account', label: '账户与提现', icon: Wallet, count: null },
           { id: 'edit_profile', label: '编辑资料', icon: Edit3, count: null }
         ]
       : [])
   ];
 
-  // 如果从地陪切回游客时停留在“账户”或“编辑资料”页，自动回退到“订单”
   const currentTab =
     !isGuide && (activeSubTab === 'account' || activeSubTab === 'edit_profile')
       ? 'orders'
+      : isGuide && activeSubTab === 'bank_card'
+      ? 'account'
       : activeSubTab;
 
   const viewedPosts = viewedPostIds
@@ -147,6 +192,17 @@ export default function ProfileView({
     }
   };
 
+  const handleBankCardSubmit = async (e) => {
+    e.preventDefault();
+    setBindingCard(true);
+    try {
+      await onBindBankCard(bankForm);
+      setBankForm((prev) => ({ ...prev, card_number: '' }));
+    } finally {
+      setBindingCard(false);
+    }
+  };
+
   return (
     <section className="space-y-6">
       {/* 顶部个人名片横幅（响应式布局） */}
@@ -168,9 +224,13 @@ export default function ProfileView({
               </Badge>
               {isGuide && user.guide_code && (
                 <Badge tone="amber" className="font-mono">
-                  地陪编号：{user.guide_code}
+                  唯一编号：{user.guide_code}
                 </Badge>
               )}
+              <Badge tone={user.bank_card ? 'emerald' : 'rose'}>
+                <CreditCard className="w-3 h-3" />
+                <span>{user.bank_card ? `已绑卡 (${user.bank_card.card_number.slice(-4)})` : '未绑定银行卡'}</span>
+              </Badge>
             </div>
             <p className="text-xs text-slate-500 mt-1 truncate">
               {user.email} · <MapPin className="w-3 h-3 inline text-sky-500" /> {user.city} · 加入于 {user.joined_at}
@@ -182,16 +242,18 @@ export default function ProfileView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isGuide && (
+            <Button variant="primary" size="sm" onClick={onOpenBecomeGuide}>
+              <Award className="w-3.5 h-3.5" />
+              <span>升级认证为地陪</span>
+            </Button>
+          )}
           {isGuide && (
             <Button variant="primary" size="sm" onClick={() => setActiveSubTab('edit_profile')}>
               <Edit3 className="w-3.5 h-3.5" />
               <span>编辑资料</span>
             </Button>
           )}
-          <Button variant="soft" size="sm" onClick={onSwitchRole}>
-            <Repeat className="w-3.5 h-3.5" />
-            <span>切换为{isGuide ? '游客' : '地陪'}视角</span>
-          </Button>
           <Button variant="secondary" size="sm" onClick={onLogout}>
             <LogOut className="w-3.5 h-3.5 text-rose-500" />
             <span>退出登录</span>
@@ -199,7 +261,7 @@ export default function ProfileView({
         </div>
       </div>
 
-      {/* 子模块切换标签栏（移动端支持横向滑动） */}
+      {/* 子模块切换标签栏 */}
       <div className="bg-white rounded-2xl p-1.5 border border-teal-100 shadow-sm flex items-center gap-1 overflow-x-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -226,57 +288,127 @@ export default function ProfileView({
         })}
       </div>
 
-      {/* 子模块 1：订单 */}
+      {/* 子模块 1：订单（地陪分为：正在进行 / 即将进行 / 已经完成 三大类） */}
       {currentTab === 'orders' && (
-        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                {isGuide ? '我接过的所有地陪订单' : '我的预约与资金托管订单'}
-              </h2>
-              {isGuide && (
-                <p className="text-xs text-slate-500 mt-0.5">
-                  仅展示归属地陪编号 <span className="font-mono font-bold text-teal-700">{user.guide_code}</span> 的历史与进行中订单（仅旅客可评分）
-                </p>
-              )}
-            </div>
-            <Badge tone="teal">共 {displayBookings.length} 笔</Badge>
-          </div>
+        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-5">
+          {/* 地陪专属：三种接单状态 + 我预约的出行订单切换选项卡 */}
+          {isGuide && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 bg-slate-50 p-1.5 rounded-2xl border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('in_progress')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition ${
+                  guideOrderFilter === 'in_progress'
+                    ? 'bg-white text-sky-700 shadow-sm border border-sky-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <PlayCircle className="w-4 h-4 text-sky-500 shrink-0" />
+                <span>正在进行 ({ongoingOrders.length})</span>
+              </button>
 
-          {displayBookings.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('escrow_held')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition ${
+                  guideOrderFilter === 'escrow_held'
+                    ? 'bg-white text-amber-700 shadow-sm border border-amber-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>即将进行 ({upcomingOrders.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('completed')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition ${
+                  guideOrderFilter === 'completed'
+                    ? 'bg-white text-emerald-700 shadow-sm border border-emerald-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>已经完成 ({completedOrders.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGuideOrderFilter('my_trips')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition ${
+                  guideOrderFilter === 'my_trips'
+                    ? 'bg-white text-teal-700 shadow-sm border border-teal-200'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Receipt className="w-4 h-4 text-teal-500 shrink-0" />
+                <span>我预约的 ({travelerBookedOrders.length})</span>
+              </button>
+            </div>
+          )}
+
+          {(isGuide ? filteredGuideOrders : displayBookings).length === 0 ? (
             <p className="text-center text-sm text-slate-400 py-12">
-              {isGuide ? '您目前还没有接过订单，完善个人资料可提高曝光率哦' : '暂无订单记录'}
+              {isGuide ? '当前分类下暂无订单记录' : '暂无订单记录'}
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {displayBookings.map((ord) => (
-                <div key={ord.id} className="p-4 sm:p-5 rounded-2xl border border-teal-100 bg-sky-50/30 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex justify-between items-start gap-2 mb-2">
-                      <div>
-                        <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
-                        <h3 className="font-bold text-sm text-slate-900 mt-0.5">
-                          {isGuide
-                            ? `${ord.city}行程 · 旅客：${ord.traveler_name || '自由行旅客'}`
-                            : `${ord.city}地陪服务 · ${ord.guide_name}`}
-                        </h3>
-                      </div>
-                      <Badge tone={ord.status === 'escrow_held' ? 'amber' : 'emerald'}>
-                        {ord.status === 'escrow_held' ? '资金托管中' : '已完成结算'}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      出行日期：{ord.start_date}（共 {ord.days} 天）
-                    </p>
-                    <p className="text-sm font-bold text-teal-700 mt-1">{formatCurrency(ord.total_amount)}</p>
-                  </div>
+              {(isGuide ? filteredGuideOrders : displayBookings).map((ord) => {
+                const isIncomingGuideOrder = isGuide && guideOrderFilter !== 'my_trips';
+                const statusBadge =
+                  ord.status === 'in_progress'
+                    ? { tone: 'sky', label: '正在进行中' }
+                    : ord.status === 'escrow_held'
+                    ? { tone: 'amber', label: isIncomingGuideOrder ? '即将进行 (资金已托管)' : '资金托管中' }
+                    : { tone: 'emerald', label: '已经完成结算' };
 
-                  {ord.status === 'escrow_held' ? (
-                    isGuide ? (
-                      <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-500">
-                        <span>等待旅客确认行程并评分后结算</span>
-                        <Badge tone="slate">仅旅客可评分</Badge>
+                return (
+                  <div key={ord.id} className="p-4 sm:p-5 rounded-2xl border border-teal-100 bg-sky-50/30 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex justify-between items-start gap-2 mb-2">
+                        <div>
+                          <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
+                          <h3 className="font-bold text-sm text-slate-900 mt-0.5">
+                            {isIncomingGuideOrder
+                              ? `${ord.city}行程 · 旅客：${ord.traveler_name || '自由行旅客'}`
+                              : `${ord.city}地陪服务 · ${ord.guide_name}`}
+                          </h3>
+                        </div>
+                        <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
                       </div>
+                      <p className="text-xs text-slate-600">
+                        出行日期：{ord.start_date}（共 {ord.days} 天）
+                      </p>
+                      <p className="text-sm font-bold text-teal-700 mt-1">{formatCurrency(ord.total_amount)}</p>
+                    </div>
+
+                    {ord.status === 'completed' ? (
+                      <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
+                        {isIncomingGuideOrder ? '旅客评价：' : '已评价：'}
+                        <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>（资金已结算）
+                      </div>
+                    ) : isIncomingGuideOrder ? (
+                      ord.status === 'escrow_held' ? (
+                        <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">旅客已付款托管，到达约定日期可签到出发：</span>
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              onStartOrderService && onStartOrderService(ord.id);
+                              setGuideOrderFilter('in_progress');
+                            }}
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span>开始服务</span>
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs text-sky-700">
+                          <span>地陪带玩服务进行中，完成后由旅客确认结算</span>
+                          <Badge tone="sky">服务中</Badge>
+                        </div>
+                      )
                     ) : (
                       <div className="pt-3 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] text-slate-500">行程结束确认评价：</span>
@@ -285,17 +417,74 @@ export default function ProfileView({
                           <Button variant="danger" size="sm" onClick={() => onRateOrder(ord.id, ord.guide_id, 1)}>差评 (1分)</Button>
                         </div>
                       </div>
-                    )
-                  ) : (
-                    <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
-                      {isGuide ? '旅客评价：' : '已评价：'}
-                      <strong className="text-amber-600">★ {ord.rating_given}.0 分</strong>
-                    </div>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 游客专属子模块：银行卡绑定与交易账户 */}
+      {!isGuide && currentTab === 'bank_card' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-gradient-to-br from-slate-800 via-slate-900 to-teal-950 text-white rounded-3xl p-6 sm:p-8 shadow-lg flex flex-col justify-between min-h-[210px]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-teal-300 tracking-wider uppercase">TravelCompanion Pay</span>
+              <CreditCard className="w-6 h-6 text-teal-300" />
+            </div>
+            {user.bank_card ? (
+              <div className="my-4">
+                <p className="text-xs text-slate-400">{user.bank_card.bank_name}</p>
+                <p className="text-xl sm:text-2xl font-mono tracking-widest mt-1">{user.bank_card.card_number}</p>
+              </div>
+            ) : (
+              <div className="my-4">
+                <p className="text-base font-bold text-amber-300">尚未绑定银行卡</p>
+                <p className="text-xs text-slate-300 mt-1">根据平台资金安全规范，所有游客需绑定本人银行卡后方可预约地陪并进行资金托管支付。</p>
+              </div>
+            )}
+            <div className="flex items-center justify-between text-xs text-slate-300 border-t border-white/10 pt-3">
+              <span>持卡人：{user.bank_card?.holder_name || user.name}</span>
+              <span className="text-emerald-300">{user.bank_card ? '● 已开通担保交易' : '○ 待验证'}</span>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl p-6 sm:p-7 border border-teal-100 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 mb-1">
+              {user.bank_card ? '更换绑定银行卡' : '绑定银行卡以开启平台交易'}
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">预约地陪时将从该卡划转资金至平台托管账户，行程结束前资金安全冻结。</p>
+
+            <form onSubmit={handleBankCardSubmit} className="space-y-4">
+              <InputField
+                label="持卡人真实姓名"
+                required
+                value={bankForm.holder_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, holder_name: e.target.value }))}
+                placeholder="请输入与银行卡一致的姓名"
+              />
+              <InputField
+                label="开户银行名称"
+                required
+                value={bankForm.bank_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, bank_name: e.target.value }))}
+                placeholder="例如：招商银行 / 中国银行 / ANZ / Chase"
+              />
+              <InputField
+                label="银行卡号"
+                required
+                value={bankForm.card_number}
+                onChange={(e) => setBankForm((p) => ({ ...p, card_number: e.target.value }))}
+                placeholder="请输入 16~19 位银行卡号"
+              />
+              <Button type="submit" size="lg" disabled={bindingCard} className="w-full">
+                <CreditCard className="w-4 h-4" />
+                <span>{bindingCard ? '正在核验银行卡...' : user.bank_card ? '更新绑定银行卡' : '立即验证并绑定银行卡'}</span>
+              </Button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -437,22 +626,26 @@ export default function ProfileView({
         </div>
       )}
 
-      {/* 子模块 4：账户（仅地陪可见） */}
+      {/* 子模块 4：账户与银行卡提现（仅地陪可见） */}
       {isGuide && currentTab === 'account' && user.account && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-gradient-to-br from-teal-500 to-sky-500 text-white rounded-3xl p-6 shadow-md">
               <p className="text-xs text-teal-50">可提现余额</p>
               <p className="text-3xl font-bold mt-2">{formatCurrency(user.account.available_balance, '')}</p>
-              <p className="text-[11px] text-teal-100 mt-1">USD · 支持随时提现至绑定银行卡</p>
+              <p className="text-[11px] text-teal-100 mt-1">USD · 提现至：{user.account.payout_method}</p>
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={!user.account.available_balance}
+                disabled={!user.account.available_balance || !user.bank_card}
                 onClick={onWithdraw}
                 className="mt-4 w-full text-teal-700"
               >
-                {user.account.available_balance > 0 ? '申请全部提现' : '当前无可提现余额'}
+                {!user.bank_card
+                  ? '请先在下方绑定银行卡'
+                  : user.account.available_balance > 0
+                  ? '申请全部提现至银行卡'
+                  : '当前无可提现余额'}
               </Button>
             </div>
 
@@ -475,8 +668,41 @@ export default function ProfileView({
                 </p>
                 <p className="text-2xl font-bold text-teal-700 mt-2">{formatCurrency(user.account.total_earned)}</p>
               </div>
-              <p className="text-[11px] text-slate-500 mt-3 truncate">收款账户：{user.account.payout_method}</p>
+              <p className="text-[11px] text-slate-500 mt-3 truncate">提现银行卡：{user.account.payout_method}</p>
             </div>
+          </div>
+
+          {/* 地陪绑定/更换提现银行卡 */}
+          <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 mb-1">提现银行卡设置</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              当前绑定：{user.bank_card ? `${user.bank_card.bank_name} (${user.bank_card.card_number}) · 持卡人：${user.bank_card.holder_name}` : '未绑定'}
+            </p>
+            <form onSubmit={handleBankCardSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <InputField
+                label="持卡人姓名"
+                required
+                value={bankForm.holder_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, holder_name: e.target.value }))}
+              />
+              <InputField
+                label="开户银行"
+                required
+                value={bankForm.bank_name}
+                onChange={(e) => setBankForm((p) => ({ ...p, bank_name: e.target.value }))}
+                placeholder="如：ANZ / 招商银行"
+              />
+              <InputField
+                label="银行卡号"
+                required
+                value={bankForm.card_number}
+                onChange={(e) => setBankForm((p) => ({ ...p, card_number: e.target.value }))}
+                placeholder="输入新银行卡号"
+              />
+              <Button type="submit" disabled={bindingCard} className="py-2.5">
+                {bindingCard ? '保存中...' : '绑定 / 更换银行卡'}
+              </Button>
+            </form>
           </div>
 
           <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm">

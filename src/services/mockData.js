@@ -230,6 +230,19 @@ export const INITIAL_DB = {
   ],
   bookings: [
     {
+      id: 'ord-8803',
+      traveler_id: 'u-traveler-88',
+      traveler_name: '周小姐 (成都)',
+      guide_id: 'g-101',
+      guide_name: '陈默 (Ethan)',
+      city: '奥克兰',
+      start_date: '2026-06-25',
+      days: 2,
+      total_amount: 320,
+      status: 'in_progress', // 'in_progress' (正在进行) | 'escrow_held' (即将进行) | 'completed' (已经完成)
+      rating_given: null
+    },
+    {
       id: 'ord-8801',
       traveler_id: 'u-traveler-01',
       traveler_name: '林小鹿 (自由行旅客)',
@@ -265,6 +278,19 @@ export const INITIAL_DB = {
       start_date: '2026-05-12',
       days: 3,
       total_amount: 480,
+      status: 'completed',
+      rating_given: 5
+    },
+    {
+      id: 'ord-8790',
+      traveler_id: 'u-traveler-77',
+      traveler_name: '赵女士 (广州)',
+      guide_id: 'g-101',
+      guide_name: '陈默 (Ethan)',
+      city: '奥克兰',
+      start_date: '2026-04-18',
+      days: 1,
+      total_amount: 160,
       status: 'completed',
       rating_given: 5
     }
