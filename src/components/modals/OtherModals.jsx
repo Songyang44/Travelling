@@ -155,6 +155,11 @@ export function SupabaseInspectorDrawer({ onClose }) {
       columns: 'id, email, name, role, guide_code, linked_guide_id, bank_name, bank_card_number, id_number, residency_type'
     },
     {
+      name: 'messages (Realtime)',
+      desc: '双人实时私聊消息与未读状态表',
+      columns: 'id, conversation_id, sender_id, sender_name, receiver_id, receiver_name, content, is_read, created_at'
+    },
+    {
       name: 'bookings',
       desc: '资金托管订单与评分表',
       columns: 'id, traveler_id, guide_id, start_date, days, total_amount, status (escrow_held | in_progress | completed), rating_given'

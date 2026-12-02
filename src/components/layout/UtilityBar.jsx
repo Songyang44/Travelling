@@ -8,6 +8,7 @@ export default function UtilityBar({
   navLayout,
   setNavLayout,
   bookingsCount,
+  unreadCount = 0,
   user,
   isProfileActive,
   onAvatarClick,
@@ -110,6 +111,7 @@ export default function UtilityBar({
       <UserAvatarButton
         user={user}
         isActive={isProfileActive}
+        unreadCount={unreadCount}
         onClick={onAvatarClick}
       />
     </div>

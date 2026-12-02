@@ -7,13 +7,15 @@ export const resolvePublicUser = (userRef, guides = []) => {
   const matchedGuide = guides.find(
     (g) =>
       (userRef.linked_guide_id && g.id === userRef.linked_guide_id) ||
-      (userRef.id && g.id === userRef.id) ||
+      (userRef.user_id && g.user_id === userRef.user_id) ||
+      (userRef.id && (g.id === userRef.id || g.user_id === userRef.id)) ||
       (userRef.name && g.full_name === userRef.name)
   );
 
   if (matchedGuide) {
     return {
-      id: matchedGuide.id,
+      id: matchedGuide.user_id || matchedGuide.id,
+      user_id: matchedGuide.user_id || matchedGuide.id,
       linked_guide_id: matchedGuide.id,
       name: matchedGuide.full_name,
       avatar_url: matchedGuide.avatar_url,
@@ -26,10 +28,11 @@ export const resolvePublicUser = (userRef, guides = []) => {
   }
 
   const displayName = userRef.name || '自由行用户';
-  const fallbackId = userRef.id || `u-public-${displayName}`;
+  const fallbackId = userRef.user_id || userRef.id || `u-public-${displayName}`;
 
   return {
     id: fallbackId,
+    user_id: fallbackId,
     linked_guide_id: null,
     name: displayName,
     avatar_url:

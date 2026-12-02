@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { CITY_OPTIONS, CITY_COUNTRY_MAP, TAG_OPTIONS } from '../constants/options';
 import { formatCurrency } from '../utils/formatters';
+import { getChatPeerId } from '../services/chatService';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import { InputField, SelectField, TextareaField } from '../components/ui/FormField';
@@ -38,6 +39,9 @@ export default function ProfileView({
   viewedPostIds,
   contactedGuideIds,
   contactedTravelers = [],
+  realtimeContacts = [],
+  unreadCounts = {},
+  totalUnread = 0,
   chatLogs,
   onStartOrderService,
   onRateOrder,
@@ -126,13 +130,34 @@ export default function ProfileView({
     });
   }, [user]);
 
+  const contactedGuides = contactedGuideIds
+    .map((id) => guides.find((g) => g.id === id || g.user_id === id))
+    .filter(Boolean);
+
+  // 合并实时私信联系人与本地联系过的用户（按通信 peerId 去重，排除已在地陪卡片中显示的）
+  const guidePeerIdSet = new Set(contactedGuides.map((g) => getChatPeerId(g)));
+  const mergedNonGuideContacts = [];
+  const seenContactIds = new Set();
+
+  [...realtimeContacts, ...contactedTravelers].forEach((person) => {
+    const pid = getChatPeerId(person);
+    if (!pid || guidePeerIdSet.has(pid) || seenContactIds.has(pid)) return;
+    seenContactIds.add(pid);
+    mergedNonGuideContacts.push(person);
+  });
+
   const tabs = [
     { id: 'orders', label: isGuide ? '我的接单' : '我的订单', icon: Receipt, count: displayBookings.length },
     ...(!isGuide
       ? [{ id: 'bank_card', label: '银行卡支付', icon: CreditCard, count: user.bank_card ? 1 : 0 }]
       : []),
     { id: 'history', label: '浏览历史', icon: History, count: viewedPostIds.length },
-    { id: 'contacts', label: '联系人', icon: Users, count: contactedGuideIds.length + contactedTravelers.length },
+    {
+      id: 'contacts',
+      label: totalUnread > 0 ? `联系人 (${totalUnread}条未读)` : '联系人',
+      icon: Users,
+      count: contactedGuides.length + mergedNonGuideContacts.length
+    },
     ...(isGuide
       ? [
           { id: 'account', label: '账户与提现', icon: Wallet, count: null },
@@ -150,10 +175,6 @@ export default function ProfileView({
 
   const viewedPosts = viewedPostIds
     .map((id) => posts.find((p) => p.id === id))
-    .filter(Boolean);
-
-  const contactedGuides = contactedGuideIds
-    .map((id) => guides.find((g) => g.id === id))
     .filter(Boolean);
 
   const toggleTag = (tagValue) => {
@@ -541,6 +562,7 @@ export default function ProfileView({
                       >
                         {post.author_name}
                       </button>
+                      <span>· {post.likes_count} 赞 · {post.comments.length} 评论</span>
                     </div>
                   </div>
                 </div>
@@ -550,31 +572,41 @@ export default function ProfileView({
         </div>
       )}
 
-      {/* 子模块 3：联系人（联系过的地陪与私聊过的社区用户） */}
+      {/* 子模块 3：联系人（联系过的地陪与实时私信好友） */}
       {currentTab === 'contacts' && (
         <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">联系人（地陪与私聊好友）</h2>
-              <p className="text-xs text-slate-500 mt-0.5">曾发起行前沟通的地陪，以及在社区私聊过的用户列表</p>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">联系人（地陪与实时私聊好友）</h2>
+              <p className="text-xs text-slate-500 mt-0.5">曾发起沟通的地陪，以及给您发过实时私信的旅客或地陪</p>
             </div>
-            <Badge tone="sky">{contactedGuides.length + contactedTravelers.length} 位联系人</Badge>
+            <Badge tone="sky">{contactedGuides.length + mergedNonGuideContacts.length} 位联系人</Badge>
           </div>
 
-          {contactedGuides.length === 0 && contactedTravelers.length === 0 ? (
+          {contactedGuides.length === 0 && mergedNonGuideContacts.length === 0 ? (
             <p className="text-center text-sm text-slate-400 py-12">您还没有联系过任何人</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {contactedGuides.map((guide) => {
-                const logs = chatLogs[guide.id] || [];
-                const lastMsg = logs[logs.length - 1]?.text || '点击发起行前 IM 沟通...';
+                const peerId = getChatPeerId(guide);
+                const logs = chatLogs[peerId] || [];
+                const lastRow = logs[logs.length - 1];
+                const lastMsg = lastRow?.content || lastRow?.text || '点击发起实时 IM 沟通...';
+                const unread = unreadCounts[peerId] || 0;
                 return (
                   <div key={guide.id} className="p-4 rounded-2xl border border-teal-100 bg-white hover:border-teal-300 transition flex items-start justify-between gap-3">
                     <div
-                      onClick={() => onOpenUserProfile && onOpenUserProfile({ id: guide.id, linked_guide_id: guide.id, name: guide.full_name })}
+                      onClick={() => onOpenUserProfile && onOpenUserProfile({ id: peerId, user_id: guide.user_id, linked_guide_id: guide.id, name: guide.full_name })}
                       className="flex items-start gap-3 min-w-0 cursor-pointer group"
                     >
-                      <img src={guide.avatar_url} alt={guide.full_name} className="w-12 h-12 rounded-2xl object-cover border border-teal-100 shrink-0" />
+                      <div className="relative shrink-0">
+                        <img src={guide.avatar_url} alt={guide.full_name} className="w-12 h-12 rounded-2xl object-cover border border-teal-100" />
+                        {unread > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                            {unread}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <h3 className="font-bold text-sm text-slate-900 group-hover:text-teal-600 truncate">{guide.full_name}</h3>
@@ -595,22 +627,34 @@ export default function ProfileView({
                 );
               })}
 
-              {contactedTravelers.map((person) => {
-                const logs = chatLogs[person.id] || [];
-                const lastMsg = logs[logs.length - 1]?.text || '点击继续私聊...';
+              {mergedNonGuideContacts.map((person) => {
+                const peerId = getChatPeerId(person);
+                const logs = chatLogs[peerId] || [];
+                const lastRow = logs[logs.length - 1];
+                const lastMsg = lastRow?.content || lastRow?.text || '点击继续实时私聊...';
+                const unread = unreadCounts[peerId] || 0;
                 return (
-                  <div key={person.id} className="p-4 rounded-2xl border border-sky-100 bg-white hover:border-sky-300 transition flex items-start justify-between gap-3">
+                  <div key={peerId} className="p-4 rounded-2xl border border-sky-100 bg-white hover:border-sky-300 transition flex items-start justify-between gap-3">
                     <div
                       onClick={() => onOpenUserProfile && onOpenUserProfile(person)}
                       className="flex items-start gap-3 min-w-0 cursor-pointer group"
                     >
-                      <img src={person.avatar_url} alt={person.name} className="w-12 h-12 rounded-2xl object-cover border border-sky-100 shrink-0" />
+                      <div className="relative shrink-0">
+                        <img src={person.avatar_url} alt={person.name} className="w-12 h-12 rounded-2xl object-cover border border-sky-100" />
+                        {unread > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                            {unread}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <h3 className="font-bold text-sm text-slate-900 group-hover:text-teal-600 truncate">{person.name}</h3>
-                          <Badge tone="sky">社区用户</Badge>
+                          <Badge tone={person.role === 'guide' ? 'teal' : 'sky'}>
+                            {person.role === 'guide' ? '认证地陪' : '自由行用户'}
+                          </Badge>
                         </div>
-                        <p className="text-[11px] text-slate-500">{person.city}</p>
+                        <p className="text-[11px] text-slate-500">{person.city || '实时私信好友'}</p>
                         <p className="text-xs text-slate-600 mt-1.5 line-clamp-1 bg-slate-50 px-2.5 py-1 rounded-lg">{lastMsg}</p>
                       </div>
                     </div>

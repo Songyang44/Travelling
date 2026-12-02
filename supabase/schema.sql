@@ -158,3 +158,50 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- 5. 实时聊天消息表 (Supabase Realtime + 历史记录持久化)
+create table if not exists public.messages (
+  id uuid default gen_random_uuid() primary key,
+  conversation_id text not null,
+  sender_id text not null,
+  sender_name text not null,
+  sender_avatar text,
+  sender_role text default 'traveler',
+  receiver_id text not null,
+  receiver_name text,
+  receiver_avatar text,
+  receiver_role text default 'traveler',
+  content text not null,
+  is_read boolean default false,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_messages_conversation_id on public.messages(conversation_id);
+create index if not exists idx_messages_sender_id on public.messages(sender_id);
+create index if not exists idx_messages_receiver_id on public.messages(receiver_id);
+
+alter table public.messages enable row level security;
+alter table public.messages replica identity full;
+
+drop policy if exists "Users can view own messages" on public.messages;
+create policy "Users can view own messages"
+  on public.messages for select
+  using (auth.uid()::text = sender_id or auth.uid()::text = receiver_id);
+
+drop policy if exists "Users can send messages" on public.messages;
+create policy "Users can send messages"
+  on public.messages for insert
+  with check (auth.uid()::text = sender_id);
+
+drop policy if exists "Users can mark received messages read" on public.messages;
+create policy "Users can mark received messages read"
+  on public.messages for update
+  using (auth.uid()::text = receiver_id);
+
+-- 开启 public.messages 表的 Supabase Realtime 实时推送（重复执行安全）
+do $$
+begin
+  alter publication supabase_realtime add table public.messages;
+exception
+  when duplicate_object then null;
+end $$;

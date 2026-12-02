@@ -6,9 +6,11 @@ import { resolvePublicUser } from './utils/userResolver';
 
 import { guideService } from './services/guideService';
 import { bountyService, forumService, wikiService } from './services/communityService';
+import { getChatPeerId } from './services/chatService';
 
 import { useToast } from './hooks/useToast';
 import { useAuth } from './hooks/useAuth';
+import { useChat } from './hooks/useChat';
 import { useGuides } from './hooks/useGuides';
 import { useBookings } from './hooks/useBookings';
 import { useCommunity } from './hooks/useCommunity';
@@ -94,10 +96,24 @@ function AppContent() {
   const [showOrdersModal, setShowOrdersModal] = useState(false);
   const [showSupabaseDrawer, setShowSupabaseDrawer] = useState(false);
   const [biddingBounty, setBiddingBounty] = useState(null);
-  const [chatLogs, setChatLogs] = useState({
-    'g-101': [{ sender: 'guide', text: '你好！我是奥克兰地陪陈默，请问预计几号抵达？需要接机或7座车吗？' }],
-    'g-102': [{ sender: 'guide', text: '哈喽~ 欢迎来京都！需要预约和服跟拍或怀石料理可以随时告诉我。' }]
-  });
+
+  // 当前正在打开的聊天对象 UID（用于自动已读，避免弹窗打开时还弹未读提醒）
+  const activeChatPeerId = directChatTarget
+    ? getChatPeerId(directChatTarget)
+    : selectedGuideModal?.mode === 'chat'
+    ? getChatPeerId(selectedGuideModal.guide)
+    : null;
+
+  // Supabase Realtime 实时聊天 Hook
+  const {
+    messagesByPeer,
+    realtimeContacts,
+    unreadCounts,
+    totalUnread,
+    connectionStatus,
+    sendMessage,
+    markAsRead
+  } = useChat(user, activeChatPeerId, notify);
 
   // 点击右上角头像：未登录弹出登录框，已登录进入“我的”个人主页
   const handleAvatarClick = () => {
@@ -117,20 +133,23 @@ function AppContent() {
     }
     setPublicProfileUser(resolved);
     setActiveTab('public_profile');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 打开通用私聊弹窗，并自动把对方存入联系人列表
+  // 打开通用私聊弹窗，并自动把对方存入联系人列表 + 清除未读红点
   const handleStartDirectChat = (targetUser) => {
     if (!targetUser) return;
     recordContactUser(targetUser);
+    markAsRead(getChatPeerId(targetUser));
     setDirectChatTarget(targetUser);
   };
 
-  // 打开地陪沟通/预约弹窗时，自动将其加入“联系人”列表
+  // 打开地陪沟通/预约弹窗时，自动将其加入“联系人”列表 + 清除未读红点
   const handleSelectGuide = (payload) => {
     if (payload?.guide?.id) {
       recordContactGuide(payload.guide.id);
+      if (payload.mode === 'chat') {
+        markAsRead(getChatPeerId(payload.guide));
+      }
     }
     setSelectedGuideModal(payload);
   };
@@ -172,6 +191,7 @@ function AppContent() {
     navLayout,
     setNavLayout,
     bookingsCount: visibleBookingsCount,
+    unreadCount: totalUnread,
     user,
     isProfileActive: activeTab === 'profile',
     onAvatarClick: handleAvatarClick,
@@ -305,7 +325,10 @@ function AppContent() {
                     viewedPostIds={viewedPostIds}
                     contactedGuideIds={contactedGuideIds}
                     contactedTravelers={contactedTravelers}
-                    chatLogs={chatLogs}
+                    realtimeContacts={realtimeContacts}
+                    unreadCounts={unreadCounts}
+                    totalUnread={totalUnread}
+                    chatLogs={messagesByPeer}
                     onStartOrderService={startOrderService}
                     onRateOrder={rateOrder}
                     onSelectGuide={handleSelectGuide}
@@ -372,22 +395,16 @@ function AppContent() {
           user={user}
           guide={selectedGuideModal.guide}
           initialMode={selectedGuideModal.mode}
-          messages={chatLogs[selectedGuideModal.guide.id] || []}
+          messages={messagesByPeer[getChatPeerId(selectedGuideModal.guide)] || []}
+          connectionStatus={connectionStatus}
           onBindBankCard={bindBankCard}
           onRequireLogin={() => {
             setSelectedGuideModal(null);
             setShowAuthModal(true);
           }}
-          onSendMessage={(text) => {
-            const gid = selectedGuideModal.guide.id;
-            recordContactGuide(gid);
-            setChatLogs((prev) => ({ ...prev, [gid]: [...(prev[gid] || []), { sender: 'me', text }] }));
-            setTimeout(() => {
-              setChatLogs((prev) => ({
-                ...prev,
-                [gid]: [...(prev[gid] || []), { sender: 'guide', text: '收到！这个时间我刚好有空，可以直接点击“预约下单”锁定档期哦~' }]
-              }));
-            }, 700);
+          onSendMessage={async (text) => {
+            recordContactGuide(selectedGuideModal.guide.id);
+            await sendMessage(selectedGuideModal.guide, text);
           }}
           onConfirmBooking={async (data) => {
             await createBooking({
@@ -467,27 +484,17 @@ function AppContent() {
 
       {directChatTarget && (
         <DirectChatModal
+          user={user}
           targetUser={directChatTarget}
-          messages={chatLogs[directChatTarget.id] || []}
-          onSendMessage={(text) => {
-            const tid = directChatTarget.id;
+          messages={messagesByPeer[getChatPeerId(directChatTarget)] || []}
+          connectionStatus={connectionStatus}
+          onRequireLogin={() => {
+            setDirectChatTarget(null);
+            setShowAuthModal(true);
+          }}
+          onSendMessage={async (text) => {
             recordContactUser(directChatTarget);
-            setChatLogs((prev) => ({
-              ...prev,
-              [tid]: [...(prev[tid] || []), { sender: 'me', text }]
-            }));
-            setTimeout(() => {
-              setChatLogs((prev) => ({
-                ...prev,
-                [tid]: [
-                  ...(prev[tid] || []),
-                  {
-                    sender: 'other',
-                    text: `你好呀！我是 ${directChatTarget.name}，刚收到你的私信，我们可以一起聊聊行程细节~ `
-                  }
-                ]
-              }));
-            }, 650);
+            await sendMessage(directChatTarget, text);
           }}
           onClose={() => setDirectChatTarget(null)}
         />

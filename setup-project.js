@@ -194,6 +194,53 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- 5. 实时聊天消息表 (Supabase Realtime + 历史记录持久化)
+create table if not exists public.messages (
+  id uuid default gen_random_uuid() primary key,
+  conversation_id text not null,
+  sender_id text not null,
+  sender_name text not null,
+  sender_avatar text,
+  sender_role text default 'traveler',
+  receiver_id text not null,
+  receiver_name text,
+  receiver_avatar text,
+  receiver_role text default 'traveler',
+  content text not null,
+  is_read boolean default false,
+  created_at timestamptz default now()
+);
+
+create index if not exists idx_messages_conversation_id on public.messages(conversation_id);
+create index if not exists idx_messages_sender_id on public.messages(sender_id);
+create index if not exists idx_messages_receiver_id on public.messages(receiver_id);
+
+alter table public.messages enable row level security;
+alter table public.messages replica identity full;
+
+drop policy if exists "Users can view own messages" on public.messages;
+create policy "Users can view own messages"
+  on public.messages for select
+  using (auth.uid()::text = sender_id or auth.uid()::text = receiver_id);
+
+drop policy if exists "Users can send messages" on public.messages;
+create policy "Users can send messages"
+  on public.messages for insert
+  with check (auth.uid()::text = sender_id);
+
+drop policy if exists "Users can mark received messages read" on public.messages;
+create policy "Users can mark received messages read"
+  on public.messages for update
+  using (auth.uid()::text = receiver_id);
+
+-- 开启 public.messages 表的 Supabase Realtime 实时推送（重复执行安全）
+do $$
+begin
+  alter publication supabase_realtime add table public.messages;
+exception
+  when duplicate_object then null;
+end $$;
 `,
 
   // ==========================================================================
@@ -377,13 +424,15 @@ export const resolvePublicUser = (userRef, guides = []) => {
   const matchedGuide = guides.find(
     (g) =>
       (userRef.linked_guide_id && g.id === userRef.linked_guide_id) ||
-      (userRef.id && g.id === userRef.id) ||
+      (userRef.user_id && g.user_id === userRef.user_id) ||
+      (userRef.id && (g.id === userRef.id || g.user_id === userRef.id)) ||
       (userRef.name && g.full_name === userRef.name)
   );
 
   if (matchedGuide) {
     return {
-      id: matchedGuide.id,
+      id: matchedGuide.user_id || matchedGuide.id,
+      user_id: matchedGuide.user_id || matchedGuide.id,
       linked_guide_id: matchedGuide.id,
       name: matchedGuide.full_name,
       avatar_url: matchedGuide.avatar_url,
@@ -396,10 +445,11 @@ export const resolvePublicUser = (userRef, guides = []) => {
   }
 
   const displayName = userRef.name || '自由行用户';
-  const fallbackId = userRef.id || \`u-public-\${displayName}\`;
+  const fallbackId = userRef.user_id || userRef.id || \`u-public-\${displayName}\`;
 
   return {
     id: fallbackId,
+    user_id: fallbackId,
     linked_guide_id: null,
     name: displayName,
     avatar_url:
@@ -1344,7 +1394,7 @@ export const authService = {
    * 绑定或更新银行卡（游客用于交易支付，地陪用于余额提现）
    */
   async bindBankCard(user, { bank_name, card_number, holder_name }) {
-    const cleanDigits = String(card_number || '').replace(/\s+/g, '');
+    const cleanDigits = String(card_number || '').replace(/\\s+/g, '');
     if (!bank_name || cleanDigits.length < 8 || !holder_name) {
       throw new Error('请填写完整的开户银行、持卡人姓名及有效银行卡号（至少8位）。');
     }
@@ -1481,6 +1531,9 @@ export const authService = {
           country,
           guide_code: guideCode,
           linked_guide_id: gData.id,
+          bank_name: bankCard.bank_name,
+          bank_card_number: bankCard.card_number,
+          bank_card_holder: bankCard.holder_name,
           id_number: id_number.trim(),
           residency_type: residency_type.trim()
         });
@@ -1586,6 +1639,169 @@ export const authService = {
     }
     await delay(120);
     return true;
+  }
+};
+`,
+
+  'src/services/chatService.js': `import { supabase, isSupabaseConfigured } from '../config/supabase';
+
+/**
+ * 统一解析聊天对象的通信 UID：
+ * - 对于真实注册的地陪，优先使用其 auth.users 对应的 user_id，确保地陪登录后能实时收到消息
+ * - 对于普通用户或演示账号，回退至 id
+ */
+export const getChatPeerId = (target) => {
+  if (!target) return '';
+  return String(target.user_id || target.id || '');
+};
+
+/**
+ * 判断目标 ID 是否属于本地演示假账号（无真实登录端）
+ */
+export const isDemoPeerId = (peerId) => {
+  const str = String(peerId || '');
+  return !str || str.startsWith('u-') || str.startsWith('g-');
+};
+
+/**
+ * 生成双人会话唯一 room ID（按字典序排序保证双向一致）
+ */
+export const getConversationId = (uidA, uidB) => {
+  return [String(uidA), String(uidB)].sort().join('__');
+};
+
+/**
+ * 格式化消息时间戳
+ */
+export const formatMessageTime = (isoString) => {
+  if (!isoString) return '刚刚';
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '刚刚';
+  }
+};
+
+export const chatService = {
+  /**
+   * 拉取当前登录用户在 Supabase 中的全部历史私信记录
+   */
+  async fetchUserMessages(currentUserId) {
+    if (!isSupabaseConfigured || !supabase || !currentUserId || isDemoPeerId(currentUserId)) {
+      return [];
+    }
+
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .or(\`sender_id.eq.\${currentUserId},receiver_id.eq.\${currentUserId}\`)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      console.warn('[chatService] 拉取历史消息失败:', error.message);
+      return [];
+    }
+    return data || [];
+  },
+
+  /**
+   * 发送一条消息并持久化到 Supabase public.messages 表
+   */
+  async sendMessage({ sender, receiver, content }) {
+    const cleanText = String(content || '').trim();
+    if (!cleanText) return null;
+
+    const senderId = String(sender.id);
+    const receiverId = getChatPeerId(receiver);
+    const conversationId = getConversationId(senderId, receiverId);
+
+    const payload = {
+      conversation_id: conversationId,
+      sender_id: senderId,
+      sender_name: sender.name || '自由行用户',
+      sender_avatar: sender.avatar_url || '',
+      sender_role: sender.role || 'traveler',
+      receiver_id: receiverId,
+      receiver_name: receiver.full_name || receiver.name || '自由行用户',
+      receiver_avatar: receiver.avatar_url || '',
+      receiver_role: receiver.role || (receiver.daily_rate ? 'guide' : 'traveler'),
+      content: cleanText,
+      is_read: false
+    };
+
+    if (isSupabaseConfigured && supabase && !isDemoPeerId(senderId)) {
+      const { data, error } = await supabase
+        .from('messages')
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) {
+        throw new Error(\`消息发送失败：\${error.message}\`);
+      }
+      return data;
+    }
+
+    // 本地演示模式回退
+    return {
+      id: \`local-\${Date.now()}-\${Math.random().toString(36).slice(2, 7)}\`,
+      created_at: new Date().toISOString(),
+      ...payload
+    };
+  },
+
+  /**
+   * 将来自某位联系人的未读消息批量标记为已读
+   */
+  async markConversationRead(currentUserId, peerId) {
+    if (!isSupabaseConfigured || !supabase || !currentUserId || !peerId || isDemoPeerId(currentUserId)) {
+      return;
+    }
+    await supabase
+      .from('messages')
+      .update({ is_read: true })
+      .eq('sender_id', String(peerId))
+      .eq('receiver_id', String(currentUserId))
+      .eq('is_read', false);
+  },
+
+  /**
+   * 订阅 Supabase Realtime Postgres Changes（实时接收新消息与多端同步）
+   */
+  subscribeToUserMessages(currentUserId, { onInsert, onStatusChange }) {
+    if (!isSupabaseConfigured || !supabase || !currentUserId || isDemoPeerId(currentUserId)) {
+      onStatusChange?.('local');
+      return () => {};
+    }
+
+    onStatusChange?.('connecting');
+    const uid = String(currentUserId);
+
+    const channel = supabase
+      .channel(\`realtime-im-\${uid}\`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        (payload) => {
+          const row = payload.new;
+          if (!row) return;
+          if (String(row.sender_id) === uid || String(row.receiver_id) === uid) {
+            onInsert?.(row);
+          }
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          onStatusChange?.('connected');
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+          onStatusChange?.('disconnected');
+        }
+      });
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }
 };
 `,
@@ -1999,6 +2215,256 @@ export function useAuth(notify) {
 }
 `,
 
+  'src/hooks/useChat.js': `import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { isSupabaseConfigured } from '../config/supabase';
+import { chatService, getChatPeerId, isDemoPeerId } from '../services/chatService';
+
+const DEFAULT_DEMO_LOGS = {
+  'u-001': [
+    {
+      id: 'demo-msg-1',
+      sender_id: 'u-001',
+      sender_name: '陈默 (Ethan)',
+      content: '你好！我是奥克兰地陪陈默，请问预计几号抵达？需要接机或7座车吗？',
+      created_at: new Date(Date.now() - 3600 * 1000).toISOString(),
+      is_read: true
+    }
+  ],
+  'u-002': [
+    {
+      id: 'demo-msg-2',
+      sender_id: 'u-002',
+      sender_name: '林夏 (Natsu)',
+      content: '哈喽~ 欢迎来京都！需要预约和服跟拍或怀石料理可以随时告诉我。',
+      created_at: new Date(Date.now() - 1800 * 1000).toISOString(),
+      is_read: true
+    }
+  ]
+};
+
+/**
+ * 实时聊天 Hook：
+ * - 自动从 Supabase 加载当前用户的全部历史私信
+ * - 订阅 Supabase Realtime 通道，新消息秒级推送到前端并弹出提示
+ * - 自动维护实时联系人列表与未读红点计数
+ */
+export function useChat(user, activeChatPeerId, notify) {
+  const [messagesByPeer, setMessagesByPeer] = useState(DEFAULT_DEMO_LOGS);
+  const [realtimeContacts, setRealtimeContacts] = useState([]);
+  const [unreadCounts, setUnreadCounts] = useState({});
+  const [connectionStatus, setConnectionStatus] = useState(
+    isSupabaseConfigured ? 'idle' : 'local'
+  );
+
+  const activePeerRef = useRef(activeChatPeerId);
+  useEffect(() => {
+    activePeerRef.current = activeChatPeerId;
+  }, [activeChatPeerId]);
+
+  const upsertRealtimeContact = useCallback((contact) => {
+    if (!contact?.id) return;
+    setRealtimeContacts((prev) => {
+      const exists = prev.find((c) => String(c.id) === String(contact.id));
+      if (exists) {
+        return [
+          { ...exists, ...contact },
+          ...prev.filter((c) => String(c.id) !== String(contact.id))
+        ];
+      }
+      return [contact, ...prev];
+    });
+  }, []);
+
+  const appendMessage = useCallback((peerId, messageRow) => {
+    const key = String(peerId);
+    setMessagesByPeer((prev) => {
+      const list = prev[key] || [];
+      if (list.some((m) => m.id === messageRow.id)) return prev;
+      return {
+        ...prev,
+        [key]: [...list, messageRow]
+      };
+    });
+  }, []);
+
+  // 登录后拉取历史聊天记录并建立 Supabase Realtime 长连接
+  useEffect(() => {
+    if (!user?.id) {
+      setConnectionStatus(isSupabaseConfigured ? 'idle' : 'local');
+      setUnreadCounts({});
+      return;
+    }
+
+    let mounted = true;
+    const uid = String(user.id);
+
+    async function loadHistory() {
+      const rows = await chatService.fetchUserMessages(uid);
+      if (!mounted) return;
+
+      const grouped = { ...DEFAULT_DEMO_LOGS };
+      const contactsMap = new Map();
+      const unreadMap = {};
+
+      rows.forEach((row) => {
+        const isMe = String(row.sender_id) === uid;
+        const peerId = String(isMe ? row.receiver_id : row.sender_id);
+
+        if (!grouped[peerId]) grouped[peerId] = [];
+        if (!grouped[peerId].some((m) => m.id === row.id)) {
+          grouped[peerId].push(row);
+        }
+
+        contactsMap.set(peerId, {
+          id: peerId,
+          user_id: peerId,
+          name: isMe ? row.receiver_name || '自由行用户' : row.sender_name || '自由行用户',
+          avatar_url:
+            (isMe ? row.receiver_avatar : row.sender_avatar) ||
+            \`https://api.dicebear.com/9.x/avataaars/svg?seed=\${encodeURIComponent(peerId)}\`,
+          role: isMe ? row.receiver_role || 'traveler' : row.sender_role || 'traveler',
+          city: '实时私信联系人'
+        });
+
+        if (!isMe && !row.is_read) {
+          unreadMap[peerId] = (unreadMap[peerId] || 0) + 1;
+        }
+      });
+
+      setMessagesByPeer(grouped);
+      setRealtimeContacts(Array.from(contactsMap.values()).reverse());
+      setUnreadCounts(unreadMap);
+    }
+
+    loadHistory();
+
+    const unsubscribe = chatService.subscribeToUserMessages(uid, {
+      onStatusChange: (status) => {
+        if (mounted) setConnectionStatus(status);
+      },
+      onInsert: (row) => {
+        if (!mounted) return;
+        const isMe = String(row.sender_id) === uid;
+        const peerId = String(isMe ? row.receiver_id : row.sender_id);
+
+        appendMessage(peerId, row);
+
+        upsertRealtimeContact({
+          id: peerId,
+          user_id: peerId,
+          name: isMe ? row.receiver_name || '自由行用户' : row.sender_name || '自由行用户',
+          avatar_url:
+            (isMe ? row.receiver_avatar : row.sender_avatar) ||
+            \`https://api.dicebear.com/9.x/avataaars/svg?seed=\${encodeURIComponent(peerId)}\`,
+          role: isMe ? row.receiver_role || 'traveler' : row.sender_role || 'traveler',
+          city: '实时私信联系人'
+        });
+
+        if (!isMe) {
+          if (String(activePeerRef.current) === peerId) {
+            chatService.markConversationRead(uid, peerId);
+          } else {
+            setUnreadCounts((prev) => ({
+              ...prev,
+              [peerId]: (prev[peerId] || 0) + 1
+            }));
+            notify?.(\`收到来自 \${row.sender_name || '新联系人'} 的实时私信\`, 'info');
+          }
+        }
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, [user?.id, appendMessage, upsertRealtimeContact, notify]);
+
+  const markAsRead = useCallback(
+    (peerId) => {
+      const key = String(peerId || '');
+      if (!key) return;
+      setUnreadCounts((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      if (user?.id) {
+        chatService.markConversationRead(user.id, key);
+      }
+    },
+    [user?.id]
+  );
+
+  const sendMessage = useCallback(
+    async (targetPeer, text) => {
+      const cleanText = String(text || '').trim();
+      if (!cleanText || !targetPeer) return;
+
+      const peerId = getChatPeerId(targetPeer);
+      const sender = user || {
+        id: 'u-guest-demo',
+        name: '游客体验账号',
+        avatar_url: '',
+        role: 'traveler'
+      };
+
+      const savedMsg = await chatService.sendMessage({
+        sender,
+        receiver: targetPeer,
+        content: cleanText
+      });
+
+      if (savedMsg) {
+        appendMessage(peerId, savedMsg);
+        upsertRealtimeContact({
+          id: peerId,
+          user_id: peerId,
+          name: targetPeer.full_name || targetPeer.name || '自由行用户',
+          avatar_url: targetPeer.avatar_url || '',
+          role: targetPeer.role || (targetPeer.daily_rate ? 'guide' : 'traveler'),
+          city: targetPeer.city || '实时私信联系人'
+        });
+      }
+
+      // 仅当对方是内置演示假账号，或未连接 Supabase 云端时，才触发演示自动回复；
+      // 与真实注册用户聊天时，100% 走真实双向实时通讯！
+      if (!isSupabaseConfigured || isDemoPeerId(peerId)) {
+        const peerName = targetPeer.full_name || targetPeer.name || '对方';
+        setTimeout(() => {
+          appendMessage(peerId, {
+            id: \`demo-reply-\${Date.now()}\`,
+            sender_id: peerId,
+            sender_name: peerName,
+            receiver_id: String(sender.id),
+            content: \`[演示账号自动回复] 你好！我是 \${peerName}，收到你的消息啦。若需体验双人真实实时聊天，请用两个浏览器窗口分别注册/登录真实账号互发消息~\`,
+            created_at: new Date().toISOString(),
+            is_read: true
+          });
+        }, 650);
+      }
+    },
+    [user, appendMessage, upsertRealtimeContact]
+  );
+
+  const totalUnread = useMemo(
+    () => Object.values(unreadCounts).reduce((sum, n) => sum + Number(n || 0), 0),
+    [unreadCounts]
+  );
+
+  return {
+    messagesByPeer,
+    realtimeContacts,
+    unreadCounts,
+    totalUnread,
+    connectionStatus,
+    sendMessage,
+    markAsRead
+  };
+}
+`,
+
   // ==========================================================================
   // LAYER 5: 高复用原子级 UI 组件库 (components/ui/)
   // ==========================================================================
@@ -2154,20 +2620,14 @@ export function TextareaField({ label, required, rows = 3, ...props }) {
   'src/components/ui/UserAvatarButton.jsx': `import React from 'react';
 import { User } from 'lucide-react';
 import { useTranslation } from '../../i18n/LanguageContext';
-
-/**
- * 右上角用户头像框组件：
- * - 未登录：点击触发登录弹窗
- * - 已登录：显示头像与角色标识，点击进入“我的”用户主页
- */
-export default function UserAvatarButton({ user, isActive, compact = false, onClick }) {
+export default function UserAvatarButton({ user, isActive, unreadCount = 0, compact = false, onClick }) {
   const { t } = useTranslation();
 
   return (
     <button
       onClick={onClick}
       title={user ? \`\${user.name} (\${t('navProfile')})\` : t('btnLogin')}
-      className={\`group flex items-center gap-2 rounded-2xl p-1 \${compact ? 'pr-1' : 'pr-2.5'} border transition-all shrink-0 whitespace-nowrap \${
+      className={\`relative group flex items-center gap-2 rounded-2xl p-1 \${compact ? 'pr-1' : 'pr-2.5'} border transition-all shrink-0 whitespace-nowrap \${
         isActive
           ? 'bg-teal-50 border-teal-300 shadow-sm'
           : 'bg-white/95 hover:bg-sky-50/80 border-teal-100 hover:border-teal-300'
@@ -2183,6 +2643,12 @@ export default function UserAvatarButton({ user, isActive, compact = false, onCl
           <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-white" />
         )}
       </div>
+
+      {unreadCount > 0 && (
+        <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow-sm">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      )}
 
       {!compact && (
         <div className="text-left hidden xl:block max-w-[84px]">
@@ -2378,6 +2844,7 @@ export default function UtilityBar({
   navLayout,
   setNavLayout,
   bookingsCount,
+  unreadCount = 0,
   user,
   isProfileActive,
   onAvatarClick,
@@ -2480,6 +2947,7 @@ export default function UtilityBar({
       <UserAvatarButton
         user={user}
         isActive={isProfileActive}
+        unreadCount={unreadCount}
         onClick={onAvatarClick}
       />
     </div>
@@ -3361,6 +3829,7 @@ import {
 } from 'lucide-react';
 import { CITY_OPTIONS, CITY_COUNTRY_MAP, TAG_OPTIONS } from '../constants/options';
 import { formatCurrency } from '../utils/formatters';
+import { getChatPeerId } from '../services/chatService';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import { InputField, SelectField, TextareaField } from '../components/ui/FormField';
@@ -3378,6 +3847,9 @@ export default function ProfileView({
   viewedPostIds,
   contactedGuideIds,
   contactedTravelers = [],
+  realtimeContacts = [],
+  unreadCounts = {},
+  totalUnread = 0,
   chatLogs,
   onStartOrderService,
   onRateOrder,
@@ -3466,13 +3938,34 @@ export default function ProfileView({
     });
   }, [user]);
 
+  const contactedGuides = contactedGuideIds
+    .map((id) => guides.find((g) => g.id === id || g.user_id === id))
+    .filter(Boolean);
+
+  // 合并实时私信联系人与本地联系过的用户（按通信 peerId 去重，排除已在地陪卡片中显示的）
+  const guidePeerIdSet = new Set(contactedGuides.map((g) => getChatPeerId(g)));
+  const mergedNonGuideContacts = [];
+  const seenContactIds = new Set();
+
+  [...realtimeContacts, ...contactedTravelers].forEach((person) => {
+    const pid = getChatPeerId(person);
+    if (!pid || guidePeerIdSet.has(pid) || seenContactIds.has(pid)) return;
+    seenContactIds.add(pid);
+    mergedNonGuideContacts.push(person);
+  });
+
   const tabs = [
     { id: 'orders', label: isGuide ? '我的接单' : '我的订单', icon: Receipt, count: displayBookings.length },
     ...(!isGuide
       ? [{ id: 'bank_card', label: '银行卡支付', icon: CreditCard, count: user.bank_card ? 1 : 0 }]
       : []),
     { id: 'history', label: '浏览历史', icon: History, count: viewedPostIds.length },
-    { id: 'contacts', label: '联系人', icon: Users, count: contactedGuideIds.length + contactedTravelers.length },
+    {
+      id: 'contacts',
+      label: totalUnread > 0 ? \`联系人 (\${totalUnread}条未读)\` : '联系人',
+      icon: Users,
+      count: contactedGuides.length + mergedNonGuideContacts.length
+    },
     ...(isGuide
       ? [
           { id: 'account', label: '账户与提现', icon: Wallet, count: null },
@@ -3490,10 +3983,6 @@ export default function ProfileView({
 
   const viewedPosts = viewedPostIds
     .map((id) => posts.find((p) => p.id === id))
-    .filter(Boolean);
-
-  const contactedGuides = contactedGuideIds
-    .map((id) => guides.find((g) => g.id === id))
     .filter(Boolean);
 
   const toggleTag = (tagValue) => {
@@ -3881,6 +4370,7 @@ export default function ProfileView({
                       >
                         {post.author_name}
                       </button>
+                      <span>· {post.likes_count} 赞 · {post.comments.length} 评论</span>
                     </div>
                   </div>
                 </div>
@@ -3890,31 +4380,41 @@ export default function ProfileView({
         </div>
       )}
 
-      {/* 子模块 3：联系人（联系过的地陪与私聊过的社区用户） */}
+      {/* 子模块 3：联系人（联系过的地陪与实时私信好友） */}
       {currentTab === 'contacts' && (
         <div className="bg-white rounded-3xl p-5 sm:p-7 border border-teal-100 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">联系人（地陪与私聊好友）</h2>
-              <p className="text-xs text-slate-500 mt-0.5">曾发起行前沟通的地陪，以及在社区私聊过的用户列表</p>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">联系人（地陪与实时私聊好友）</h2>
+              <p className="text-xs text-slate-500 mt-0.5">曾发起沟通的地陪，以及给您发过实时私信的旅客或地陪</p>
             </div>
-            <Badge tone="sky">{contactedGuides.length + contactedTravelers.length} 位联系人</Badge>
+            <Badge tone="sky">{contactedGuides.length + mergedNonGuideContacts.length} 位联系人</Badge>
           </div>
 
-          {contactedGuides.length === 0 && contactedTravelers.length === 0 ? (
+          {contactedGuides.length === 0 && mergedNonGuideContacts.length === 0 ? (
             <p className="text-center text-sm text-slate-400 py-12">您还没有联系过任何人</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {contactedGuides.map((guide) => {
-                const logs = chatLogs[guide.id] || [];
-                const lastMsg = logs[logs.length - 1]?.text || '点击发起行前 IM 沟通...';
+                const peerId = getChatPeerId(guide);
+                const logs = chatLogs[peerId] || [];
+                const lastRow = logs[logs.length - 1];
+                const lastMsg = lastRow?.content || lastRow?.text || '点击发起实时 IM 沟通...';
+                const unread = unreadCounts[peerId] || 0;
                 return (
                   <div key={guide.id} className="p-4 rounded-2xl border border-teal-100 bg-white hover:border-teal-300 transition flex items-start justify-between gap-3">
                     <div
-                      onClick={() => onOpenUserProfile && onOpenUserProfile({ id: guide.id, linked_guide_id: guide.id, name: guide.full_name })}
+                      onClick={() => onOpenUserProfile && onOpenUserProfile({ id: peerId, user_id: guide.user_id, linked_guide_id: guide.id, name: guide.full_name })}
                       className="flex items-start gap-3 min-w-0 cursor-pointer group"
                     >
-                      <img src={guide.avatar_url} alt={guide.full_name} className="w-12 h-12 rounded-2xl object-cover border border-teal-100 shrink-0" />
+                      <div className="relative shrink-0">
+                        <img src={guide.avatar_url} alt={guide.full_name} className="w-12 h-12 rounded-2xl object-cover border border-teal-100" />
+                        {unread > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                            {unread}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <h3 className="font-bold text-sm text-slate-900 group-hover:text-teal-600 truncate">{guide.full_name}</h3>
@@ -3935,22 +4435,34 @@ export default function ProfileView({
                 );
               })}
 
-              {contactedTravelers.map((person) => {
-                const logs = chatLogs[person.id] || [];
-                const lastMsg = logs[logs.length - 1]?.text || '点击继续私聊...';
+              {mergedNonGuideContacts.map((person) => {
+                const peerId = getChatPeerId(person);
+                const logs = chatLogs[peerId] || [];
+                const lastRow = logs[logs.length - 1];
+                const lastMsg = lastRow?.content || lastRow?.text || '点击继续实时私聊...';
+                const unread = unreadCounts[peerId] || 0;
                 return (
-                  <div key={person.id} className="p-4 rounded-2xl border border-sky-100 bg-white hover:border-sky-300 transition flex items-start justify-between gap-3">
+                  <div key={peerId} className="p-4 rounded-2xl border border-sky-100 bg-white hover:border-sky-300 transition flex items-start justify-between gap-3">
                     <div
                       onClick={() => onOpenUserProfile && onOpenUserProfile(person)}
                       className="flex items-start gap-3 min-w-0 cursor-pointer group"
                     >
-                      <img src={person.avatar_url} alt={person.name} className="w-12 h-12 rounded-2xl object-cover border border-sky-100 shrink-0" />
+                      <div className="relative shrink-0">
+                        <img src={person.avatar_url} alt={person.name} className="w-12 h-12 rounded-2xl object-cover border border-sky-100" />
+                        {unread > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                            {unread}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <h3 className="font-bold text-sm text-slate-900 group-hover:text-teal-600 truncate">{person.name}</h3>
-                          <Badge tone="sky">社区用户</Badge>
+                          <Badge tone={person.role === 'guide' ? 'teal' : 'sky'}>
+                            {person.role === 'guide' ? '认证地陪' : '自由行用户'}
+                          </Badge>
                         </div>
-                        <p className="text-[11px] text-slate-500">{person.city}</p>
+                        <p className="text-[11px] text-slate-500">{person.city || '实时私信好友'}</p>
                         <p className="text-xs text-slate-600 mt-1.5 line-clamp-1 bg-slate-50 px-2.5 py-1 rounded-lg">{lastMsg}</p>
                       </div>
                     </div>
@@ -4363,10 +4875,12 @@ export default function PublicProfileView({
   // ==========================================================================
   // LAYER 8: 业务弹窗层 (components/modals/) - 全部复用 Modal, Button, FormField
   // ==========================================================================
-  'src/components/modals/GuideModals.jsx': `import React, { useState } from 'react';
-import { ShieldCheck, Send, CreditCard, AlertCircle, CheckCircle2, Copy, Award } from 'lucide-react';
+  'src/components/modals/GuideModals.jsx': `import React, { useState, useEffect, useRef } from 'react';
+import { ShieldCheck, Send, CreditCard, AlertCircle, CheckCircle2, Copy, Award, Wifi } from 'lucide-react';
 import { CITY_OPTIONS, TAG_OPTIONS } from '../../constants/options';
 import { formatCurrency } from '../../utils/formatters';
+import { formatMessageTime, isDemoPeerId, getChatPeerId } from '../../services/chatService';
+import { isSupabaseConfigured } from '../../config/supabase';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
@@ -4377,6 +4891,7 @@ export function GuideInteractionModal({
   guide,
   initialMode,
   messages,
+  connectionStatus = 'local',
   onSendMessage,
   onBindBankCard,
   onRequireLogin,
@@ -4388,6 +4903,15 @@ export function GuideInteractionModal({
   const [days, setDays] = useState(2);
   const [notes, setNotes] = useState('');
   const [chatText, setChatText] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    if (mode === 'chat') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, mode]);
 
   // 行内快速绑定银行卡状态（针对尚未绑定银行卡的游客）
   const [quickBankName, setQuickBankName] = useState('');
@@ -4412,6 +4936,9 @@ export function GuideInteractionModal({
       setBindingCard(false);
     }
   };
+
+  const peerId = getChatPeerId(guide);
+  const isRealtimeActive = isSupabaseConfigured && connectionStatus === 'connected' && !isDemoPeerId(peerId);
 
   return (
     <Modal maxWidth="max-w-xl" onClose={onClose}>
@@ -4499,23 +5026,27 @@ export function GuideInteractionModal({
               </Button>
             </form>
           ) : (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-start justify-between gap-2.5 text-xs text-emerald-900">
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">平台资金安全托管保障</p>
-                  <p className="text-[11px] text-emerald-800 mt-0.5">
-                    支付银行卡：<strong>{user.bank_card.bank_name} ({user.bank_card.card_number})</strong>，行程结束确认后结算。
-                  </p>
-                </div>
+            <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2 text-xs text-emerald-900">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-600" />
+                  <span>平台资金安全托管保障</span>
+                </span>
+                <span className="text-[11px] font-mono text-emerald-700">
+                  扣款卡：{user.bank_card.bank_name} ({user.bank_card.card_number.slice(-4)})
+                </span>
               </div>
+              <p className="text-[11px] text-emerald-800/90 leading-relaxed">
+                支付后资金将由平台冻结托管，行程结束并由您确认评价后才会结算给地陪。
+              </p>
             </div>
           )}
 
           <div className="flex items-center justify-between pt-4 border-t border-slate-100">
             <div>
               <span className="text-xs text-slate-500">托管总金额：</span>
-              <span className="text-2xl font-bold text-teal-600">{formatCurrency(guide.daily_rate * days)}</span>
+              <span className="text-2xl font-bold text-teal-600">{formatCurrency(guide.daily_rate * days, '')}</span>
+              <span className="text-xs text-slate-400 ml-1">USD</span>
             </div>
             <Button
               size="lg"
@@ -4537,28 +5068,87 @@ export function GuideInteractionModal({
           </div>
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="h-60 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
-            {messages.map((m, idx) => (
-              <div key={idx} className={\`flex \${m.sender === 'me' ? 'justify-end' : 'justify-start'}\`}>
-                <div className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs \${m.sender === 'me' ? 'bg-teal-500 text-white' : 'bg-white border border-slate-200 text-slate-700'}\`}>
-                  {m.text}
-                </div>
-              </div>
-            ))}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-[11px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/70">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+              <Wifi className={\`w-3.5 h-3.5 \${isRealtimeActive ? 'text-emerald-500' : 'text-amber-500'}\`} />
+              {isRealtimeActive
+                ? 'Supabase Realtime 实时双向通道已连接'
+                : isDemoPeerId(peerId)
+                ? '当前为演示地陪卡片（发送消息可体验模拟回复；向真实注册地陪发消息自动启用实时同步）'
+                : '本地演示聊天模式'}
+            </span>
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!chatText.trim()) return;
-              onSendMessage(chatText);
-              setChatText('');
-            }}
-            className="flex gap-2"
-          >
-            <input type="text" value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="输入咨询内容..." className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs" />
-            <Button type="submit"><Send className="w-3.5 h-3.5" /><span>发送</span></Button>
-          </form>
+
+          <div className="h-64 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
+            {messages.length === 0 ? (
+              <p className="text-center text-xs text-slate-400 py-20">
+                发送第一条实时消息，与 {guide.full_name} 沟通具体路线与档期吧~
+              </p>
+            ) : (
+              messages.map((m, idx) => {
+                const isMe = user ? String(m.sender_id) === String(user.id) : m.sender === 'me' || m.sender_id === 'u-guest-demo';
+                return (
+                  <div key={m.id || idx} className={\`flex flex-col \${isMe ? 'items-end' : 'items-start'}\`}>
+                    <div
+                      className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed \${
+                        isMe
+                          ? 'bg-teal-500 text-white rounded-br-none'
+                          : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
+                      }\`}
+                    >
+                      {m.content || m.text}
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 px-1">
+                      {formatMessageTime(m.created_at)}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {chatError && (
+            <p className="text-[11px] text-rose-600 font-medium px-1">{chatError}</p>
+          )}
+
+          {isSupabaseConfigured && !user ? (
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
+              <span>登录后即可与对方开启云端实时私聊并保存记录</span>
+              <Button size="sm" onClick={onRequireLogin}>去登录</Button>
+            </div>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!chatText.trim() || sendingChat) return;
+                setChatError('');
+                setSendingChat(true);
+                try {
+                  await onSendMessage(chatText.trim());
+                  setChatText('');
+                } catch (err) {
+                  setChatError(err?.message || '消息发送失败');
+                } finally {
+                  setSendingChat(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                placeholder="输入咨询内容，按回车发送..."
+                className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-teal-500"
+              />
+              <Button type="submit" disabled={sendingChat}>
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingChat ? '发送中' : '发送'}</span>
+              </Button>
+            </form>
+          )}
         </div>
       )}
     </Modal>
@@ -4841,17 +5431,17 @@ export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRe
           </div>
 
           <TextareaField
-            label="个人带玩经验与特色介绍"
-            rows={2}
+            label="个人带玩简介与擅长路线"
+            rows={3}
             required
             value={bio}
             onChange={(e) => setBio(e.target.value)}
-            placeholder="详细介绍你熟悉的路线、摄影或美食强项..."
+            placeholder="详细介绍您在当地的生活经历、拿手玩法与带客风格..."
           />
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-3">
-          <p className="text-xs font-bold text-amber-900">三、绑定收款与提现银行卡（必填）</p>
+        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/70 space-y-3">
+          <p className="text-xs font-bold text-amber-900">三、绑定收款提现银行卡（必填）</p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <InputField
               label="持卡人姓名"
@@ -4871,13 +5461,13 @@ export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRe
               required
               value={cardNumber}
               onChange={(e) => setCardNumber(e.target.value)}
-              placeholder="输入有效银行卡号"
+              placeholder="16~19 位银行卡号"
             />
           </div>
         </div>
 
         <Button type="submit" size="lg" disabled={submitting} className="w-full">
-          {submitting ? '正在核验资质并生成唯一地陪编号...' : '提交严格认证并永久升级为地陪'}
+          {submitting ? '正在提交实名与资质核验...' : '提交认证并永久升级为地陪'}
         </Button>
       </form>
     </Modal>
@@ -4885,15 +5475,35 @@ export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRe
 }
 `,
 
-  'src/components/modals/DirectChatModal.jsx': `import React, { useState } from 'react';
-import { Send } from 'lucide-react';
+  'src/components/modals/DirectChatModal.jsx': `import React, { useState, useEffect, useRef } from 'react';
+import { Send, Wifi } from 'lucide-react';
+import { formatMessageTime, getChatPeerId, isDemoPeerId } from '../../services/chatService';
+import { isSupabaseConfigured } from '../../config/supabase';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 
-export default function DirectChatModal({ targetUser, messages = [], onSendMessage, onClose }) {
+export default function DirectChatModal({
+  user,
+  targetUser,
+  messages = [],
+  connectionStatus = 'local',
+  onRequireLogin,
+  onSendMessage,
+  onClose
+}) {
   const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const bottomRef = useRef(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
 
   if (!targetUser) return null;
+
+  const peerId = getChatPeerId(targetUser);
+  const isRealtimeActive = isSupabaseConfigured && connectionStatus === 'connected' && !isDemoPeerId(peerId);
 
   return (
     <Modal
@@ -4902,50 +5512,81 @@ export default function DirectChatModal({ targetUser, messages = [], onSendMessa
       maxWidth="max-w-md"
       onClose={onClose}
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
+        <div className="flex items-center justify-between text-[11px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/70">
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+            <Wifi className={\`w-3.5 h-3.5 \${isRealtimeActive ? 'text-emerald-500' : 'text-amber-500'}\`} />
+            {isRealtimeActive ? 'Supabase Realtime 实时在线' : '实时通道待机 / 演示对象'}
+          </span>
+        </div>
+
         <div className="h-64 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
           {messages.length === 0 ? (
             <p className="text-center text-xs text-slate-400 py-20">
               发送第一条站内私信，与 {targetUser.name} 交流行程或约伴吧~
             </p>
           ) : (
-            messages.map((m, idx) => (
-              <div key={idx} className={\`flex \${m.sender === 'me' ? 'justify-end' : 'justify-start'}\`}>
-                <div
-                  className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed \${
-                    m.sender === 'me'
-                      ? 'bg-teal-500 text-white rounded-br-none'
-                      : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
-                  }\`}
-                >
-                  {m.text}
+            messages.map((m, idx) => {
+              const isMe = user ? String(m.sender_id) === String(user.id) : m.sender === 'me' || m.sender_id === 'u-guest-demo';
+              return (
+                <div key={m.id || idx} className={\`flex flex-col \${isMe ? 'items-end' : 'items-start'}\`}>
+                  <div
+                    className={\`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed \${
+                      isMe
+                        ? 'bg-teal-500 text-white rounded-br-none'
+                        : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
+                    }\`}
+                  >
+                    {m.content || m.text}
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-1 px-1">
+                    {formatMessageTime(m.created_at)}
+                  </span>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
+          <div ref={bottomRef} />
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!text.trim()) return;
-            onSendMessage(text.trim());
-            setText('');
-          }}
-          className="flex gap-2"
-        >
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="输入私聊消息..."
-            className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-teal-500"
-          />
-          <Button type="submit">
-            <Send className="w-3.5 h-3.5" />
-            <span>发送</span>
-          </Button>
-        </form>
+        {errorMsg && <p className="text-[11px] text-rose-600 font-medium px-1">{errorMsg}</p>}
+
+        {isSupabaseConfigured && !user ? (
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
+            <span>请先登录后发起云端实时私聊</span>
+            <Button size="sm" onClick={onRequireLogin}>去登录</Button>
+          </div>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!text.trim() || sending) return;
+              setErrorMsg('');
+              setSending(true);
+              try {
+                await onSendMessage(text.trim());
+                setText('');
+              } catch (err) {
+                setErrorMsg(err?.message || '发送失败');
+              } finally {
+                setSending(false);
+              }
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="输入实时私聊消息..."
+              className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-teal-500"
+            />
+            <Button type="submit" disabled={sending}>
+              <Send className="w-3.5 h-3.5" />
+              <span>{sending ? '发送中' : '发送'}</span>
+            </Button>
+          </form>
+        )}
       </div>
     </Modal>
   );
@@ -5240,6 +5881,11 @@ export function SupabaseInspectorDrawer({ onClose }) {
       name: 'profiles & guides',
       desc: '用户档案（含 linked_guide_id 与唯一地陪编号）',
       columns: 'id, email, name, role, guide_code, linked_guide_id, bank_name, bank_card_number, id_number, residency_type'
+    },
+    {
+      name: 'messages (Realtime)',
+      desc: '双人实时私聊消息与未读状态表',
+      columns: 'id, conversation_id, sender_id, sender_name, receiver_id, receiver_name, content, is_read, created_at'
     },
     {
       name: 'bookings',
@@ -5583,9 +6229,11 @@ import { resolvePublicUser } from './utils/userResolver';
 
 import { guideService } from './services/guideService';
 import { bountyService, forumService, wikiService } from './services/communityService';
+import { getChatPeerId } from './services/chatService';
 
 import { useToast } from './hooks/useToast';
 import { useAuth } from './hooks/useAuth';
+import { useChat } from './hooks/useChat';
 import { useGuides } from './hooks/useGuides';
 import { useBookings } from './hooks/useBookings';
 import { useCommunity } from './hooks/useCommunity';
@@ -5671,10 +6319,24 @@ function AppContent() {
   const [showOrdersModal, setShowOrdersModal] = useState(false);
   const [showSupabaseDrawer, setShowSupabaseDrawer] = useState(false);
   const [biddingBounty, setBiddingBounty] = useState(null);
-  const [chatLogs, setChatLogs] = useState({
-    'g-101': [{ sender: 'guide', text: '你好！我是奥克兰地陪陈默，请问预计几号抵达？需要接机或7座车吗？' }],
-    'g-102': [{ sender: 'guide', text: '哈喽~ 欢迎来京都！需要预约和服跟拍或怀石料理可以随时告诉我。' }]
-  });
+
+  // 当前正在打开的聊天对象 UID（用于自动已读，避免弹窗打开时还弹未读提醒）
+  const activeChatPeerId = directChatTarget
+    ? getChatPeerId(directChatTarget)
+    : selectedGuideModal?.mode === 'chat'
+    ? getChatPeerId(selectedGuideModal.guide)
+    : null;
+
+  // Supabase Realtime 实时聊天 Hook
+  const {
+    messagesByPeer,
+    realtimeContacts,
+    unreadCounts,
+    totalUnread,
+    connectionStatus,
+    sendMessage,
+    markAsRead
+  } = useChat(user, activeChatPeerId, notify);
 
   // 点击右上角头像：未登录弹出登录框，已登录进入“我的”个人主页
   const handleAvatarClick = () => {
@@ -5694,20 +6356,23 @@ function AppContent() {
     }
     setPublicProfileUser(resolved);
     setActiveTab('public_profile');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 打开通用私聊弹窗，并自动把对方存入联系人列表
+  // 打开通用私聊弹窗，并自动把对方存入联系人列表 + 清除未读红点
   const handleStartDirectChat = (targetUser) => {
     if (!targetUser) return;
     recordContactUser(targetUser);
+    markAsRead(getChatPeerId(targetUser));
     setDirectChatTarget(targetUser);
   };
 
-  // 打开地陪沟通/预约弹窗时，自动将其加入“联系人”列表
+  // 打开地陪沟通/预约弹窗时，自动将其加入“联系人”列表 + 清除未读红点
   const handleSelectGuide = (payload) => {
     if (payload?.guide?.id) {
       recordContactGuide(payload.guide.id);
+      if (payload.mode === 'chat') {
+        markAsRead(getChatPeerId(payload.guide));
+      }
     }
     setSelectedGuideModal(payload);
   };
@@ -5749,6 +6414,7 @@ function AppContent() {
     navLayout,
     setNavLayout,
     bookingsCount: visibleBookingsCount,
+    unreadCount: totalUnread,
     user,
     isProfileActive: activeTab === 'profile',
     onAvatarClick: handleAvatarClick,
@@ -5882,7 +6548,10 @@ function AppContent() {
                     viewedPostIds={viewedPostIds}
                     contactedGuideIds={contactedGuideIds}
                     contactedTravelers={contactedTravelers}
-                    chatLogs={chatLogs}
+                    realtimeContacts={realtimeContacts}
+                    unreadCounts={unreadCounts}
+                    totalUnread={totalUnread}
+                    chatLogs={messagesByPeer}
                     onStartOrderService={startOrderService}
                     onRateOrder={rateOrder}
                     onSelectGuide={handleSelectGuide}
@@ -5949,22 +6618,16 @@ function AppContent() {
           user={user}
           guide={selectedGuideModal.guide}
           initialMode={selectedGuideModal.mode}
-          messages={chatLogs[selectedGuideModal.guide.id] || []}
+          messages={messagesByPeer[getChatPeerId(selectedGuideModal.guide)] || []}
+          connectionStatus={connectionStatus}
           onBindBankCard={bindBankCard}
           onRequireLogin={() => {
             setSelectedGuideModal(null);
             setShowAuthModal(true);
           }}
-          onSendMessage={(text) => {
-            const gid = selectedGuideModal.guide.id;
-            recordContactGuide(gid);
-            setChatLogs((prev) => ({ ...prev, [gid]: [...(prev[gid] || []), { sender: 'me', text }] }));
-            setTimeout(() => {
-              setChatLogs((prev) => ({
-                ...prev,
-                [gid]: [...(prev[gid] || []), { sender: 'guide', text: '收到！这个时间我刚好有空，可以直接点击“预约下单”锁定档期哦~' }]
-              }));
-            }, 700);
+          onSendMessage={async (text) => {
+            recordContactGuide(selectedGuideModal.guide.id);
+            await sendMessage(selectedGuideModal.guide, text);
           }}
           onConfirmBooking={async (data) => {
             await createBooking({
@@ -6044,27 +6707,17 @@ function AppContent() {
 
       {directChatTarget && (
         <DirectChatModal
+          user={user}
           targetUser={directChatTarget}
-          messages={chatLogs[directChatTarget.id] || []}
-          onSendMessage={(text) => {
-            const tid = directChatTarget.id;
+          messages={messagesByPeer[getChatPeerId(directChatTarget)] || []}
+          connectionStatus={connectionStatus}
+          onRequireLogin={() => {
+            setDirectChatTarget(null);
+            setShowAuthModal(true);
+          }}
+          onSendMessage={async (text) => {
             recordContactUser(directChatTarget);
-            setChatLogs((prev) => ({
-              ...prev,
-              [tid]: [...(prev[tid] || []), { sender: 'me', text }]
-            }));
-            setTimeout(() => {
-              setChatLogs((prev) => ({
-                ...prev,
-                [tid]: [
-                  ...(prev[tid] || []),
-                  {
-                    sender: 'other',
-                    text: \`你好呀！我是 \${directChatTarget.name}，刚收到你的私信，我们可以一起聊聊行程细节~ \`
-                  }
-                ]
-              }));
-            }, 650);
+            await sendMessage(directChatTarget, text);
           }}
           onClose={() => setDirectChatTarget(null)}
         />

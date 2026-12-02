@@ -443,7 +443,7 @@ export const authService = {
    * 绑定或更新银行卡（游客用于交易支付，地陪用于余额提现）
    */
   async bindBankCard(user, { bank_name, card_number, holder_name }) {
-    const cleanDigits = String(card_number || '').replace(/s+/g, '');
+    const cleanDigits = String(card_number || '').replace(/\s+/g, '');
     if (!bank_name || cleanDigits.length < 8 || !holder_name) {
       throw new Error('请填写完整的开户银行、持卡人姓名及有效银行卡号（至少8位）。');
     }
@@ -580,6 +580,9 @@ export const authService = {
           country,
           guide_code: guideCode,
           linked_guide_id: gData.id,
+          bank_name: bankCard.bank_name,
+          bank_card_number: bankCard.card_number,
+          bank_card_holder: bankCard.holder_name,
           id_number: id_number.trim(),
           residency_type: residency_type.trim()
         });

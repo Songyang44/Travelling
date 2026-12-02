@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
-import { ShieldCheck, Send, CreditCard, AlertCircle, CheckCircle2, Copy, Award } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { ShieldCheck, Send, CreditCard, AlertCircle, CheckCircle2, Copy, Award, Wifi } from 'lucide-react';
 import { CITY_OPTIONS, TAG_OPTIONS } from '../../constants/options';
 import { formatCurrency } from '../../utils/formatters';
+import { formatMessageTime, isDemoPeerId, getChatPeerId } from '../../services/chatService';
+import { isSupabaseConfigured } from '../../config/supabase';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
@@ -12,6 +14,7 @@ export function GuideInteractionModal({
   guide,
   initialMode,
   messages,
+  connectionStatus = 'local',
   onSendMessage,
   onBindBankCard,
   onRequireLogin,
@@ -23,6 +26,15 @@ export function GuideInteractionModal({
   const [days, setDays] = useState(2);
   const [notes, setNotes] = useState('');
   const [chatText, setChatText] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    if (mode === 'chat') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, mode]);
 
   // 行内快速绑定银行卡状态（针对尚未绑定银行卡的游客）
   const [quickBankName, setQuickBankName] = useState('');
@@ -47,6 +59,9 @@ export function GuideInteractionModal({
       setBindingCard(false);
     }
   };
+
+  const peerId = getChatPeerId(guide);
+  const isRealtimeActive = isSupabaseConfigured && connectionStatus === 'connected' && !isDemoPeerId(peerId);
 
   return (
     <Modal maxWidth="max-w-xl" onClose={onClose}>
@@ -134,23 +149,27 @@ export function GuideInteractionModal({
               </Button>
             </form>
           ) : (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-start justify-between gap-2.5 text-xs text-emerald-900">
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">平台资金安全托管保障</p>
-                  <p className="text-[11px] text-emerald-800 mt-0.5">
-                    支付银行卡：<strong>{user.bank_card.bank_name} ({user.bank_card.card_number})</strong>，行程结束确认后结算。
-                  </p>
-                </div>
+            <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2 text-xs text-emerald-900">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-600" />
+                  <span>平台资金安全托管保障</span>
+                </span>
+                <span className="text-[11px] font-mono text-emerald-700">
+                  扣款卡：{user.bank_card.bank_name} ({user.bank_card.card_number.slice(-4)})
+                </span>
               </div>
+              <p className="text-[11px] text-emerald-800/90 leading-relaxed">
+                支付后资金将由平台冻结托管，行程结束并由您确认评价后才会结算给地陪。
+              </p>
             </div>
           )}
 
           <div className="flex items-center justify-between pt-4 border-t border-slate-100">
             <div>
               <span className="text-xs text-slate-500">托管总金额：</span>
-              <span className="text-2xl font-bold text-teal-600">{formatCurrency(guide.daily_rate * days)}</span>
+              <span className="text-2xl font-bold text-teal-600">{formatCurrency(guide.daily_rate * days, '')}</span>
+              <span className="text-xs text-slate-400 ml-1">USD</span>
             </div>
             <Button
               size="lg"
@@ -172,28 +191,87 @@ export function GuideInteractionModal({
           </div>
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="h-60 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
-            {messages.map((m, idx) => (
-              <div key={idx} className={`flex ${m.sender === 'me' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs ${m.sender === 'me' ? 'bg-teal-500 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
-                  {m.text}
-                </div>
-              </div>
-            ))}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-[11px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/70">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+              <Wifi className={`w-3.5 h-3.5 ${isRealtimeActive ? 'text-emerald-500' : 'text-amber-500'}`} />
+              {isRealtimeActive
+                ? 'Supabase Realtime 实时双向通道已连接'
+                : isDemoPeerId(peerId)
+                ? '当前为演示地陪卡片（发送消息可体验模拟回复；向真实注册地陪发消息自动启用实时同步）'
+                : '本地演示聊天模式'}
+            </span>
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!chatText.trim()) return;
-              onSendMessage(chatText);
-              setChatText('');
-            }}
-            className="flex gap-2"
-          >
-            <input type="text" value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="输入咨询内容..." className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs" />
-            <Button type="submit"><Send className="w-3.5 h-3.5" /><span>发送</span></Button>
-          </form>
+
+          <div className="h-64 overflow-y-auto bg-slate-50 rounded-2xl p-4 space-y-3 border border-slate-200/70">
+            {messages.length === 0 ? (
+              <p className="text-center text-xs text-slate-400 py-20">
+                发送第一条实时消息，与 {guide.full_name} 沟通具体路线与档期吧~
+              </p>
+            ) : (
+              messages.map((m, idx) => {
+                const isMe = user ? String(m.sender_id) === String(user.id) : m.sender === 'me' || m.sender_id === 'u-guest-demo';
+                return (
+                  <div key={m.id || idx} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
+                    <div
+                      className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed ${
+                        isMe
+                          ? 'bg-teal-500 text-white rounded-br-none'
+                          : 'bg-white border border-slate-200 text-slate-700 rounded-bl-none shadow-sm'
+                      }`}
+                    >
+                      {m.content || m.text}
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 px-1">
+                      {formatMessageTime(m.created_at)}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {chatError && (
+            <p className="text-[11px] text-rose-600 font-medium px-1">{chatError}</p>
+          )}
+
+          {isSupabaseConfigured && !user ? (
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
+              <span>登录后即可与对方开启云端实时私聊并保存记录</span>
+              <Button size="sm" onClick={onRequireLogin}>去登录</Button>
+            </div>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!chatText.trim() || sendingChat) return;
+                setChatError('');
+                setSendingChat(true);
+                try {
+                  await onSendMessage(chatText.trim());
+                  setChatText('');
+                } catch (err) {
+                  setChatError(err?.message || '消息发送失败');
+                } finally {
+                  setSendingChat(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                placeholder="输入咨询内容，按回车发送..."
+                className="flex-1 border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-teal-500"
+              />
+              <Button type="submit" disabled={sendingChat}>
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingChat ? '发送中' : '发送'}</span>
+              </Button>
+            </form>
+          )}
         </div>
       )}
     </Modal>
@@ -476,17 +554,17 @@ export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRe
           </div>
 
           <TextareaField
-            label="个人带玩经验与特色介绍"
-            rows={2}
+            label="个人带玩简介与擅长路线"
+            rows={3}
             required
             value={bio}
             onChange={(e) => setBio(e.target.value)}
-            placeholder="详细介绍你熟悉的路线、摄影或美食强项..."
+            placeholder="详细介绍您在当地的生活经历、拿手玩法与带客风格..."
           />
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-3">
-          <p className="text-xs font-bold text-amber-900">三、绑定收款与提现银行卡（必填）</p>
+        <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/70 space-y-3">
+          <p className="text-xs font-bold text-amber-900">三、绑定收款提现银行卡（必填）</p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <InputField
               label="持卡人姓名"
@@ -506,13 +584,13 @@ export function BecomeGuideModal({ user, onUpgradeToGuide, onFinishUpgrade, onRe
               required
               value={cardNumber}
               onChange={(e) => setCardNumber(e.target.value)}
-              placeholder="输入有效银行卡号"
+              placeholder="16~19 位银行卡号"
             />
           </div>
         </div>
 
         <Button type="submit" size="lg" disabled={submitting} className="w-full">
-          {submitting ? '正在核验资质并生成唯一地陪编号...' : '提交严格认证并永久升级为地陪'}
+          {submitting ? '正在提交实名与资质核验...' : '提交认证并永久升级为地陪'}
         </Button>
       </form>
     </Modal>
