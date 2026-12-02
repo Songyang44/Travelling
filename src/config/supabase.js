@@ -1,15 +1,17 @@
 import { createClient } from '@supabase/supabase-js';
 
-const getSafeEnv = (key, fallback = '') => {
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta.env?.[key]) return import.meta.env[key];
-    if (typeof process !== 'undefined' && process.env?.[key]) return process.env[key];
-  } catch (e) {}
-  return fallback;
-};
+// 静态读取环境变量（同时兼容 Vercel 上的 SUPABASE_* 与本地 VITE_SUPABASE_*）
+const supabaseUrl = (
+  import.meta.env.VITE_SUPABASE_URL ||
+  import.meta.env.SUPABASE_URL ||
+  ''
+).trim();
 
-const supabaseUrl = getSafeEnv('SUPABASE_URL', '');
-const supabaseAnonKey = getSafeEnv('SUPABASE_ANON_KEY', '');
+const supabaseAnonKey = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.SUPABASE_ANON_KEY ||
+  ''
+).trim();
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&

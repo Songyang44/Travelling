@@ -26,6 +26,8 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // 允许 Vite 在构建时同时识别 VITE_ 和 SUPABASE_ 前缀的环境变量
+  envPrefix: ['VITE_', 'SUPABASE_'],
 });
 `,
 
@@ -199,16 +201,18 @@ create trigger on_auth_user_created
   // ==========================================================================
   'src/config/supabase.js': `import { createClient } from '@supabase/supabase-js';
 
-const getSafeEnv = (key, fallback = '') => {
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta.env?.[key]) return import.meta.env[key];
-    if (typeof process !== 'undefined' && process.env?.[key]) return process.env[key];
-  } catch (e) {}
-  return fallback;
-};
+// 静态读取环境变量（同时兼容 Vercel 上的 SUPABASE_* 与本地 VITE_SUPABASE_*）
+const supabaseUrl = (
+  import.meta.env.VITE_SUPABASE_URL ||
+  import.meta.env.SUPABASE_URL ||
+  ''
+).trim();
 
-const supabaseUrl = getSafeEnv('SUPABASE_URL', '');
-const supabaseAnonKey = getSafeEnv('SUPABASE_ANON_KEY', '');
+const supabaseAnonKey = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.SUPABASE_ANON_KEY ||
+  ''
+).trim();
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
