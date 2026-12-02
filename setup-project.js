@@ -207,8 +207,8 @@ const getSafeEnv = (key, fallback = '') => {
   return fallback;
 };
 
-const supabaseUrl = getSafeEnv('VITE_SUPABASE_URL', '');
-const supabaseAnonKey = getSafeEnv('VITE_SUPABASE_ANON_KEY', '');
+const supabaseUrl = getSafeEnv('SUPABASE_URL', '');
+const supabaseAnonKey = getSafeEnv('SUPABASE_ANON_KEY', '');
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
