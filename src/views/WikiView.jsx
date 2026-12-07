@@ -5,7 +5,7 @@ import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 
 export default function WikiView({ destinations, guides, onExploreCityGuides }) {
-  const { t } = useTranslation();
+  const { t, td } = useTranslation();
 
   return (
     <section className="space-y-6">
@@ -37,7 +37,7 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                         <Calendar className="w-4 h-4 text-teal-600" />
-                        <span>最佳旅行季节</span>
+                        <span>{t('bestSeasonTitle')}</span>
                       </span>
                       <div className="flex gap-1">
                         {dest.best_months.map((m) => (
@@ -67,7 +67,7 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
                   </div>
 
                   <div>
-                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">交通与行前贴士</h4>
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">{t('tipsTitle')}</h4>
                     <p className="text-xs text-slate-600 leading-relaxed">{dest.essential_tips}</p>
                   </div>
                 </div>

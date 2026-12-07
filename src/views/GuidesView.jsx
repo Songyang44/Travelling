@@ -17,7 +17,7 @@ export default function GuidesView({
   onOpenUserProfile,
   onGoToBounties
 }) {
-  const { t } = useTranslation();
+  const { t, td } = useTranslation();
 
   return (
     <section className="space-y-8">
@@ -36,7 +36,7 @@ export default function GuidesView({
           <SearchInput
             value={filters.keyword}
             onChange={(val) => updateFilter('keyword', val)}
-            placeholder="搜索地陪关键词：如“奥克兰”、“汉兰达”、“摄影”、“滑雪”、“极光”..."
+            placeholder={t('guidesSearchPlaceholder')}
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -44,19 +44,19 @@ export default function GuidesView({
               label={t('filterCity')}
               value={filters.city}
               onChange={(e) => updateFilter('city', e.target.value)}
-              options={[{ value: 'all', label: `${t('filterAll')}城市` }, ...CITY_OPTIONS]}
+              options={[{ value: 'all', label: `${t('filterAllCities')}` }, ...CITY_OPTIONS]}
             />
             <SelectField
               label={t('filterLang')}
               value={filters.lang}
               onChange={(e) => updateFilter('lang', e.target.value)}
-              options={[{ value: 'all', label: `${t('filterAll')}语言` }, ...LANGUAGE_OPTIONS]}
+              options={[{ value: 'all', label: `${t('filterAllLangs')}` }, ...LANGUAGE_OPTIONS]}
             />
             <SelectField
               label={t('filterTag')}
               value={filters.tag}
               onChange={(e) => updateFilter('tag', e.target.value)}
-              options={[{ value: 'all', label: `${t('filterAll')}技能` }, ...TAG_OPTIONS]}
+              options={[{ value: 'all', label: `${t('filterAllTags')}` }, ...TAG_OPTIONS]}
             />
             <SelectField
               label={t('filterBudget')}
@@ -67,7 +67,7 @@ export default function GuidesView({
             <div className="flex items-end">
               <Button variant="soft" onClick={resetFilters} className="w-full py-2.5">
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>重置条件</span>
+                <span>{t('filterResetBtn')}</span>
               </Button>
             </div>
           </div>
@@ -76,12 +76,12 @@ export default function GuidesView({
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h2 className="text-lg font-bold text-slate-800">在线认证地陪</h2>
+          <h2 className="text-lg font-bold text-slate-800">{t('guidesOnlineTitle')}</h2>
           <Badge tone="teal">{guides.length} 位可选</Badge>
         </div>
         <Badge tone="sky" className="px-3.5 py-1.5 text-xs">
           <Award className="w-4 h-4 text-sky-500" />
-          <span>服务质量保障：评分低于 4.0 分的地陪将自动降权并暂停接单</span>
+          <span>{t('guidesQualityGuard')}</span>
         </Badge>
       </div>
 
@@ -120,7 +120,7 @@ export default function GuidesView({
                         </div>
                         <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
                           <MapPin className="w-3 h-3 text-sky-500" />
-                          <span>{guide.country} · {guide.city}</span>
+                          <span>{td(guide.country)} · {td(guide.city)}</span>
                         </p>
                         <p className="text-[11px] text-teal-700/80 mt-0.5">{guide.tagline}</p>
                       </div>
@@ -130,7 +130,7 @@ export default function GuidesView({
                         <Star className="w-3.5 h-3.5 fill-current" />
                         <span>{guide.rating.toFixed(1)}</span>
                       </Badge>
-                      <p className="text-[11px] text-slate-400 mt-1">{guide.review_count} 条评价</p>
+                      <p className="text-[11px] text-slate-400 mt-1">{guide.review_count} {t('guidesReviewsUnit')}</p>
                     </div>
                   </div>
 
@@ -144,15 +144,15 @@ export default function GuidesView({
                   <div className="flex flex-wrap gap-1.5 mt-4">
                     <Badge tone={guide.has_car ? 'emerald' : 'sky'}>
                       <Car className="w-3 h-3" />
-                      <span>{guide.has_car ? guide.vehicle_model : '公共交通/徒步向导'}</span>
+                      <span>{guide.has_car ? guide.vehicle_model : t('guidesTransitText')}</span>
                     </Badge>
                     {guide.tags.map((tag) => (
-                      <Badge key={tag} tone="slate">{tag}</Badge>
+                      <Badge key={td(tag)} tone="slate">{td(tag)}</Badge>
                     ))}
                   </div>
 
                   <p className="text-xs text-slate-500 mt-3">
-                    <strong className="text-slate-700">语言：</strong>{guide.languages.join(' / ')}
+                    <strong className="text-slate-700">{t('guidesLangPrefix')}</strong>{guide.languages.map((l) => td(l)).join(' / ')}
                   </p>
                   <p className="text-xs text-slate-600 mt-2 leading-relaxed line-clamp-2">{guide.bio}</p>
                 </div>

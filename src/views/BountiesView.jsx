@@ -8,7 +8,7 @@ import Badge from '../components/ui/Badge';
 import SearchInput from '../components/ui/SearchInput';
 
 export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModal, onOpenUserProfile }) {
-  const { t } = useTranslation();
+  const { t, td } = useTranslation();
   const [keyword, setKeyword] = useState('');
 
   const filteredBounties = useMemo(
@@ -65,7 +65,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
                     {bounty.city}
                   </Badge>
                   <div className="text-right">
-                    <span className="text-[11px] text-slate-400 block">悬赏总预算</span>
+                    <span className="text-[11px] text-slate-400 block">{t('bountyTotalBudgetText')}</span>
                     <span className="text-xl font-bold text-teal-600">{formatCurrency(bounty.budget)}</span>
                   </div>
                 </div>
@@ -115,7 +115,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
                 <span className="text-xs text-slate-500">已有 <strong className="text-slate-800">{bounty.bids.length}</strong> 位地陪投标</span>
                 <Button variant="dark" onClick={() => onOpenBidModal(bounty)}>
                   <HandCoins className="w-3.5 h-3.5" />
-                  <span>我是地陪 · 抢单报价</span>
+                  <span>{t('bountyBidAsGuideBtn')}</span>
                 </Button>
               </div>
             </div>

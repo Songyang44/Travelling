@@ -9,6 +9,8 @@ import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { InputField, SelectField, TextareaField } from '../ui/FormField';
 
+import { useTranslation } from '../../i18n/LanguageContext';
+
 export function GuideInteractionModal({
   user,
   guide,
@@ -185,9 +187,7 @@ export function GuideInteractionModal({
                   notes
                 })
               }
-            >
-              确认支付并托管资金
-            </Button>
+            >{t('modalConfirmBookingBtn')}</Button>
           </div>
         </div>
       ) : (

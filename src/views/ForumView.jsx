@@ -20,7 +20,7 @@ export default function ForumView({
   onOpenBecomeGuide,
   onGoToProfile
 }) {
-  const { t } = useTranslation();
+  const { t, td } = useTranslation();
   const [keyword, setKeyword] = useState('');
   const isGuide = user?.role === 'guide';
 
@@ -106,9 +106,7 @@ export default function ForumView({
                         const g = guides.find((item) => item.id === post.linked_guide_id);
                         if (g) onSelectGuide({ guide: g, mode: 'book' });
                       }}
-                    >
-                      预约TA带玩
-                    </Button>
+                    >{t('btnBookAuthor')}</Button>
                   )}
                 </div>
 
@@ -190,7 +188,7 @@ export default function ForumView({
           </div>
         </div>
         <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-3xl p-6 border border-teal-200/70">
-          <h3 className="font-bold text-sm text-slate-900 mb-2">内容即服务名片</h3>
+          <h3 className="font-bold text-sm text-slate-900 mb-2">{t('contentCardTitle')}</h3>
           {isGuide ? (
             <>
               <p className="text-xs text-slate-600 leading-relaxed mb-4">

@@ -1,1 +1,33 @@
 @import "tailwindcss";
+
+/* === TRIPPAL_MOBILE_RESPONSIVE_START === */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 手机端顶栏防溢出兜底：确保切英文后头像始终停留在屏幕右上角内 */
+@media (max-width: 639px) {
+  header {
+    width: 100%;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+  header select {
+    max-width: 74px;
+    padding-left: 1.5rem !important;
+    padding-right: 0.75rem !important;
+    font-size: 11px !important;
+  }
+}
+/* === TRIPPAL_MOBILE_RESPONSIVE_END === */

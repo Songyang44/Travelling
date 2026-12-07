@@ -60,7 +60,7 @@ export default function UtilityBar({
         >
           <option value="zh">中文</option>
           <option value="en">EN</option>
-          <option value="ja">JP</option>
+          <option value="ja">日本語</option>
         </select>
       </div>
 
@@ -101,7 +101,7 @@ export default function UtilityBar({
       ) : (
         <Button variant="primary" size="sm" onClick={onOpenBecomeGuide} className="whitespace-nowrap shrink-0">
           <UserPlus className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">{t('btnBecomeGuide')}</span>
+          <span className="hidden sm:inline whitespace-nowrap">{t('btnBecomeGuide')}</span>
         </Button>
       )}
 

@@ -26,6 +26,8 @@ import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import { InputField, SelectField, TextareaField } from '../components/ui/FormField';
 
+import { useTranslation } from '../i18n/LanguageContext';
+
 /**
  * “我的”个人主页视图：
  * - 游客 (traveler)：订单、银行卡支付账户、浏览历史（论坛帖子）、联系人、以及【升级认证为地陪】入口
@@ -55,6 +57,7 @@ export default function ProfileView({
   onUpdateProfile,
   onLogout
 }) {
+  const { t } = useTranslation();
   const [activeSubTab, setActiveSubTab] = useState('orders');
   const [guideOrderFilter, setGuideOrderFilter] = useState('in_progress'); // 'in_progress' | 'escrow_held' | 'completed' | 'my_trips'
   const [isSaving, setIsSaving] = useState(false);
@@ -147,21 +150,21 @@ export default function ProfileView({
   });
 
   const tabs = [
-    { id: 'orders', label: isGuide ? '我的接单' : '我的订单', icon: Receipt, count: displayBookings.length },
+    { id: 'orders', label: isGuide ? t('profileTabGuideOrders') : t('profileTabMyTrips'), icon: Receipt, count: displayBookings.length },
     ...(!isGuide
-      ? [{ id: 'bank_card', label: '银行卡支付', icon: CreditCard, count: user.bank_card ? 1 : 0 }]
+      ? [{ id: 'bank_card', label: t('profileTabBankCard'), icon: CreditCard, count: user.bank_card ? 1 : 0 }]
       : []),
-    { id: 'history', label: '浏览历史', icon: History, count: viewedPostIds.length },
+    { id: 'history', label: t('profileTabHistory'), icon: History, count: viewedPostIds.length },
     {
       id: 'contacts',
-      label: totalUnread > 0 ? `联系人 (${totalUnread}条未读)` : '联系人',
+      label: totalUnread > 0 ? `联系人 (${totalUnread}条未读)` : t('profileTabContacts'),
       icon: Users,
       count: contactedGuides.length + mergedNonGuideContacts.length
     },
     ...(isGuide
       ? [
-          { id: 'account', label: '账户与提现', icon: Wallet, count: null },
-          { id: 'edit_profile', label: '编辑资料', icon: Edit3, count: null }
+          { id: 'account', label: t('profileTabWallet'), icon: Wallet, count: null },
+          { id: 'edit_profile', label: t('profileTabEdit'), icon: Edit3, count: null }
         ]
       : [])
   ];
@@ -241,7 +244,7 @@ export default function ProfileView({
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 truncate">{user.name}</h1>
               <Badge tone={isGuide ? 'teal' : 'sky'}>
-                {isGuide ? '认证兼职地陪' : '自由行游客'}
+                {isGuide ? t('roleGuide') : '带玩游客'}
               </Badge>
               {isGuide && user.guide_code && (
                 <Badge tone="amber" className="font-mono">
@@ -277,7 +280,7 @@ export default function ProfileView({
           )}
           <Button variant="secondary" size="sm" onClick={onLogout}>
             <LogOut className="w-3.5 h-3.5 text-rose-500" />
-            <span>退出登录</span>
+            <span>{t('btnLogout')}</span>
           </Button>
         </div>
       </div>
@@ -379,7 +382,7 @@ export default function ProfileView({
                 const isIncomingGuideOrder = isGuide && guideOrderFilter !== 'my_trips';
                 const statusBadge =
                   ord.status === 'in_progress'
-                    ? { tone: 'sky', label: '正在进行中' }
+                    ? { tone: 'sky', label: t('profileStatusInProgress') }
                     : ord.status === 'escrow_held'
                     ? { tone: 'amber', label: isIncomingGuideOrder ? '即将进行 (资金已托管)' : '资金托管中' }
                     : { tone: 'emerald', label: '已经完成结算' };
@@ -392,7 +395,7 @@ export default function ProfileView({
                           <span className="text-[11px] font-mono text-slate-400">{ord.id}</span>
                           <h3 className="font-bold text-sm text-slate-900 mt-0.5">
                             {isIncomingGuideOrder
-                              ? `${ord.city}行程 · 旅客：${ord.traveler_name || '自由行旅客'}`
+                              ? `${ord.city}行程 · 旅客：${ord.traveler_name || '带玩旅客'}`
                               : `${ord.city}地陪服务 · ${ord.guide_name}`}
                           </h3>
                         </div>
@@ -421,7 +424,7 @@ export default function ProfileView({
                             }}
                           >
                             <PlayCircle className="w-3.5 h-3.5" />
-                            <span>开始服务</span>
+                            <span>{t('profileBtnStartService')}</span>
                           </Button>
                         </div>
                       ) : (
@@ -452,7 +455,7 @@ export default function ProfileView({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-gradient-to-br from-slate-800 via-slate-900 to-teal-950 text-white rounded-3xl p-6 sm:p-8 shadow-lg flex flex-col justify-between min-h-[210px]">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-teal-300 tracking-wider uppercase">TravelCompanion Pay</span>
+              <span className="text-xs font-semibold text-teal-300 tracking-wider uppercase">TripPal Pay</span>
               <CreditCard className="w-6 h-6 text-teal-300" />
             </div>
             {user.bank_card ? (
@@ -462,7 +465,7 @@ export default function ProfileView({
               </div>
             ) : (
               <div className="my-4">
-                <p className="text-base font-bold text-amber-300">尚未绑定银行卡</p>
+                <p className="text-base font-bold text-amber-300">{t('profileNotBound')}</p>
                 <p className="text-xs text-slate-300 mt-1">根据平台资金安全规范，所有游客需绑定本人银行卡后方可预约地陪并进行资金托管支付。</p>
               </div>
             )}
@@ -651,7 +654,7 @@ export default function ProfileView({
                         <div className="flex items-center gap-1.5">
                           <h3 className="font-bold text-sm text-slate-900 group-hover:text-teal-600 truncate">{person.name}</h3>
                           <Badge tone={person.role === 'guide' ? 'teal' : 'sky'}>
-                            {person.role === 'guide' ? '认证地陪' : '自由行用户'}
+                            {person.role === 'guide' ? '认证地陪' : '带玩用户'}
                           </Badge>
                         </div>
                         <p className="text-[11px] text-slate-500">{person.city || '实时私信好友'}</p>
@@ -744,7 +747,7 @@ export default function ProfileView({
                 placeholder="输入新银行卡号"
               />
               <Button type="submit" disabled={bindingCard} className="py-2.5">
-                {bindingCard ? '保存中...' : '绑定 / 更换银行卡'}
+                {bindingCard ? t('btnSaving') : '绑定 / 更换银行卡'}
               </Button>
             </form>
           </div>
@@ -753,7 +756,7 @@ export default function ProfileView({
             <h3 className="text-base font-bold text-slate-900 mb-4">账户收支明细</h3>
             <div className="divide-y divide-slate-100">
               {user.account.transactions.length === 0 ? (
-                <p className="text-center text-xs text-slate-400 py-8">暂无资金流水记录</p>
+                <p className="text-center text-xs text-slate-400 py-8">{t('profileNoTransactions')}</p>
               ) : (
                 user.account.transactions.map((tx) => (
                   <div key={tx.id} className="py-3.5 flex items-center justify-between gap-4">

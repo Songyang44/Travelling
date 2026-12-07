@@ -6,7 +6,10 @@ import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import { InputField, SelectField } from '../ui/FormField';
 
+import { useTranslation } from '../../i18n/LanguageContext';
+
 export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClose }) {
+  const { t, td } = useTranslation();
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [role, setRole] = useState('traveler'); // 'traveler' | 'guide'
   const [name, setName] = useState('');
@@ -126,14 +129,14 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           <Compass className="w-6 h-6" />
         </div>
         <h3 className="text-xl font-bold text-slate-900">
-          {authMode === 'login' ? '登录 自由行 TravelCompanion' : '注册 自由行 新账号'}
+          {authMode === 'login' ? t('authLoginTitle') : '注册 带玩 新账号'}
         </h3>
         <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
           <Database className={`w-3 h-3 ${isSupabaseConfigured ? 'text-emerald-500' : 'text-amber-500'}`} />
           <span>
             {isSupabaseConfigured
-              ? 'Supabase Auth 实时云端连接已激活'
-              : '当前为本地演示模式（配置 .env.local 后自动连云端）'}
+              ? t('authSupabaseLive')
+              : t('authDemoMode')}
           </span>
         </div>
       </div>
@@ -145,18 +148,14 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           className={`py-2 rounded-xl text-xs font-bold transition ${
             authMode === 'login' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
-        >
-          账号登录
-        </button>
+        >{t('authTabLogin')}</button>
         <button
           type="button"
           onClick={() => handleSwitchMode('register')}
           className={`py-2 rounded-xl text-xs font-bold transition ${
             authMode === 'register' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
           }`}
-        >
-          新用户注册
-        </button>
+        >{t('authTabRegister')}</button>
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 mb-4">
@@ -168,8 +167,8 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           }`}
         >
           <UserCheck className={`w-4 h-4 mb-1 ${role === 'traveler' ? 'text-sky-600' : 'text-slate-400'}`} />
-          <div className="text-xs font-bold">自由行游客</div>
-          <div className="text-[10px] opacity-75">约地陪 · 发悬赏 · 评价</div>
+          <div className="text-xs font-bold">{t('roleTraveler')}</div>
+          <div className="text-[10px] opacity-75">{t('authRoleTravelerDesc')}</div>
         </button>
 
         <button
@@ -180,8 +179,8 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           }`}
         >
           <ShieldCheck className={`w-4 h-4 mb-1 ${role === 'guide' ? 'text-teal-600' : 'text-slate-400'}`} />
-          <div className="text-xs font-bold">认证兼职地陪</div>
-          <div className="text-[10px] opacity-75">专属地陪编号 · 接单提现</div>
+          <div className="text-xs font-bold">{t('roleGuide')}</div>
+          <div className="text-[10px] opacity-75">{t('authRoleGuideDesc')}</div>
         </button>
       </div>
 
@@ -226,7 +225,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           required
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="至少 6 位密码"
+          placeholder={t('authPasswordPlaceholder')}
         />
 
         {authMode === 'login' && role === 'guide' && (
@@ -240,7 +239,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
               required
               value={guideCode}
               onChange={(e) => setGuideCode(e.target.value.toUpperCase())}
-              placeholder="例如：GD-2026-0101"
+              placeholder={t('authGuideCodePlaceholder')}
               className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:border-teal-500"
             />
           </div>
@@ -254,11 +253,11 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
 
         <Button type="submit" size="lg" disabled={submitting} className="w-full mt-1">
           {submitting
-            ? '正在处理...'
+            ? t('authSubmitting')
             : authMode === 'login'
             ? role === 'guide'
               ? '核验地陪编号并登录'
-              : '立即登录'
+              : t('authSubmitLogin')
             : role === 'guide'
             ? '注册并生成唯一地陪编号'
             : '完成注册'}
