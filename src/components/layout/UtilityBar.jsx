@@ -51,10 +51,10 @@ export default function UtilityBar({
         <Globe className="w-3.5 h-3.5 text-sky-600 absolute left-2 pointer-events-none" />
         <select
           aria-label="Language"
-          value={locale}
+          value={(locale || 'zh').split('-')[0]}
           onChange={(e) => {
             setLocale(e.target.value);
-            onNotify(`UI 语言接口已切换至: ${e.target.value.toUpperCase()}`, 'info');
+            onNotify(t('langSwitched', { lang: e.target.value.toUpperCase() }), 'info');
           }}
           className="appearance-none bg-white border border-sky-200/90 hover:border-teal-400 text-slate-700 text-xs font-semibold rounded-xl pl-6 pr-2.5 py-1.5 focus:outline-none cursor-pointer transition"
         >

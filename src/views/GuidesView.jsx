@@ -122,7 +122,7 @@ export default function GuidesView({
                           <MapPin className="w-3 h-3 text-sky-500" />
                           <span>{td(guide.country)} · {td(guide.city)}</span>
                         </p>
-                        <p className="text-[11px] text-teal-700/80 mt-0.5">{guide.tagline}</p>
+                        <p className="text-[11px] text-teal-700/80 mt-0.5">{td(guide.tagline)}</p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -137,14 +137,14 @@ export default function GuidesView({
                   {suspended && (
                     <div className="mt-3 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-600 flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>评分低于 4.0 分，系统已限制接单以保障服务质量</span>
+                      <span>{t('suspendedBanner')}</span>
                     </div>
                   )}
 
                   <div className="flex flex-wrap gap-1.5 mt-4">
                     <Badge tone={guide.has_car ? 'emerald' : 'sky'}>
                       <Car className="w-3 h-3" />
-                      <span>{guide.has_car ? guide.vehicle_model : t('guidesTransitText')}</span>
+                      <span>{guide.has_car ? td(guide.vehicle_model) : t('guidesTransitText')}</span>
                     </Badge>
                     {guide.tags.map((tag) => (
                       <Badge key={td(tag)} tone="slate">{td(tag)}</Badge>
@@ -154,7 +154,7 @@ export default function GuidesView({
                   <p className="text-xs text-slate-500 mt-3">
                     <strong className="text-slate-700">{t('guidesLangPrefix')}</strong>{guide.languages.map((l) => td(l)).join(' / ')}
                   </p>
-                  <p className="text-xs text-slate-600 mt-2 leading-relaxed line-clamp-2">{guide.bio}</p>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed line-clamp-2">{td(guide.bio)}</p>
                 </div>
 
                 <div className="px-5 py-4 bg-gradient-to-r from-emerald-50/50 to-sky-50/50 border-t border-teal-100/60 flex items-center justify-between">

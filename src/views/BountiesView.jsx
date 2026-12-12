@@ -23,7 +23,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
           <div>
             <Badge tone="sky" className="mb-2">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>C2B 反向定制需求大厅</span>
+              <span>{t('bountyC2bTag')}</span>
             </Badge>
             <h2 className="text-xl sm:text-2xl font-bold text-slate-900">{t('bountyTitle')}</h2>
             <p className="text-sm text-slate-500 mt-1">{t('bountyDesc')}</p>
@@ -39,7 +39,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
           <SearchInput
             value={keyword}
             onChange={setKeyword}
-            placeholder="搜索符合自己的悬赏单：如“奥克兰”、“SUV”、“摄影”、“日语”、“老人”..."
+            placeholder={t('bountiesSearchPlaceholder')}
             className="flex-1"
           />
           <span className="text-xs text-slate-500 shrink-0">
@@ -62,7 +62,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
                 <div className="flex items-start justify-between gap-4 mb-3">
                   <Badge tone="teal" className="text-xs">
                     <MapPin className="w-3.5 h-3.5" />
-                    {bounty.city}
+                    {td(bounty.city)}
                   </Badge>
                   <div className="text-right">
                     <span className="text-[11px] text-slate-400 block">{t('bountyTotalBudgetText')}</span>
@@ -70,28 +70,28 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
                   </div>
                 </div>
 
-                <h3 className="text-lg font-bold text-slate-900 mb-2">{bounty.title}</h3>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed mb-4">{bounty.description}</p>
+                <h3 className="text-lg font-bold text-slate-900 mb-2">{td(bounty.title)}</h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed mb-4">{td(bounty.description)}</p>
 
                 <div className="bg-sky-50/60 border border-sky-100 rounded-2xl p-3.5 space-y-1.5 text-xs text-slate-600 mb-4">
-                  <div className="flex items-center gap-2"><Calendar className="w-3.5 h-3.5 text-sky-500" /><span><strong>出行日期：</strong>{bounty.travel_dates}</span></div>
-                  <div className="flex items-center gap-2"><Briefcase className="w-3.5 h-3.5 text-teal-500" /><span><strong>角色要求：</strong>{bounty.requirements}</span></div>
+                  <div className="flex items-center gap-2"><Calendar className="w-3.5 h-3.5 text-sky-500" /><span><strong>{t('bountyDatesLabel')}</strong>{td(bounty.travel_dates)}</span></div>
+                  <div className="flex items-center gap-2"><Briefcase className="w-3.5 h-3.5 text-teal-500" /><span><strong>{t('bountyReqLabel')}</strong>{td(bounty.requirements)}</span></div>
                   <div className="text-slate-500">
-                    发布旅客：
+                    {t('bountyAuthorLabel')}
                     <button
                       type="button"
                       onClick={() => onOpenUserProfile && onOpenUserProfile({ name: bounty.traveler_name, role: 'traveler', city: bounty.city })}
                       className="font-bold text-teal-700 hover:underline cursor-pointer"
                       title="点击查看 TA 的主页并私聊"
                     >
-                      {bounty.traveler_name}
+                      {td(bounty.traveler_name)}
                     </button>
                   </div>
                 </div>
 
                 {bounty.bids.length > 0 && (
                   <div className="mb-4 space-y-2">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase">已收到的地陪抢单方案 ({bounty.bids.length})</p>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase">{t('receivedBidsTitle', { count: bounty.bids.length })}</p>
                     {bounty.bids.map((bid) => (
                       <div key={bid.id} className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 text-xs">
                         <div className="flex justify-between font-bold text-slate-800 mb-1">
@@ -104,7 +104,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
                           </button>
                           <span className="text-teal-700">报价 {formatCurrency(bid.proposed_price, '')}</span>
                         </div>
-                        <p className="text-slate-600">{bid.pitch}</p>
+                        <p className="text-slate-600">{td(bid.pitch)}</p>
                       </div>
                     ))}
                   </div>

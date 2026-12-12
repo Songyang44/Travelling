@@ -23,6 +23,7 @@ export function GuideInteractionModal({
   onConfirmBooking,
   onClose
 }) {
+  const { t, td } = useTranslation();
   const [mode, setMode] = useState(initialMode);
   const [startDate, setStartDate] = useState('2026-07-15');
   const [days, setDays] = useState(2);
@@ -74,7 +75,7 @@ export function GuideInteractionModal({
             <h3 className="font-bold text-lg text-slate-900">{guide.full_name}</h3>
             <Badge tone="amber">★ {guide.rating.toFixed(1)}</Badge>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">{guide.country} · {guide.city} | {guide.vehicle_model}</p>
+          <p className="text-xs text-slate-500 mt-0.5">{td(guide.country)} · {td(guide.city)} | {td(guide.vehicle_model)}</p>
         </div>
       </div>
 

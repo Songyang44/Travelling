@@ -13,7 +13,10 @@
     "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^1.85.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "i18next": "^24.2.2",
+    "react-i18next": "^15.4.0",
+    "i18next-browser-languagedetector": "^8.0.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

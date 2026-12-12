@@ -83,7 +83,7 @@ export default function Sidebar({
           )
         ) : !collapsed ? (
           <div className="bg-gradient-to-br from-teal-50 to-sky-50 rounded-2xl p-3.5 border border-teal-100">
-            <p className="text-xs font-bold text-slate-800 mb-1">闲暇时间赚取收益</p>
+            <p className="text-xs font-bold text-slate-800 mb-1">{t('sidebarCardTitle')}</p>
             <p className="text-[11px] text-slate-500 mb-3">上传本地生活技能，开启兼职接单。</p>
             <Button onClick={onOpenBecomeGuide} className="w-full">+ {t('btnBecomeGuide')}</Button>
           </div>

@@ -48,7 +48,7 @@ export default function ForumView({
           <SearchInput
             value={keyword}
             onChange={setKeyword}
-            placeholder="搜索感兴趣的帖子：如“日落”、“清水寺”、“避坑”、“奥克兰”..."
+            placeholder={t('forumSearchPlaceholder')}
           />
         </div>
 
@@ -90,10 +90,10 @@ export default function ForumView({
                           {post.author_name}
                         </span>
                         <Badge tone={post.author_role === 'guide' ? 'teal' : 'sky'}>
-                          {post.author_role === 'guide' ? '认证地陪' : '旅行达人'}
+                          {post.author_role === 'guide' ? t('forumRoleGuide') : t('forumRoleTraveler')}
                         </Badge>
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5">{post.created_at} · {post.city} · #{post.category}</p>
+                      <p className="text-xs text-slate-400 mt-0.5">{td(post.created_at)} · {td(post.city)} · #{td(post.category)}</p>
                     </div>
                   </div>
 
@@ -111,11 +111,11 @@ export default function ForumView({
                 </div>
 
                 <div>
-                  <h3 className="text-base sm:text-lg font-bold text-slate-900 mb-2">{post.title}</h3>
-                  <p className="text-sm text-slate-600 leading-relaxed">{post.content}</p>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 mb-2">{td(post.title)}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">{td(post.content)}</p>
                 </div>
 
-                {post.image_url && <img src={post.image_url} alt={post.title} className="w-full h-52 sm:h-64 object-cover rounded-2xl" />}
+                {post.image_url && <img src={post.image_url} alt={td(post.title)} className="w-full h-52 sm:h-64 object-cover rounded-2xl" />}
 
                 <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-slate-500">
                   <div className="flex items-center gap-6">
@@ -127,9 +127,9 @@ export default function ForumView({
                       className={`flex items-center gap-1.5 transition ${post.liked_by_me ? 'text-rose-500 font-bold' : 'hover:text-teal-600'}`}
                     >
                       <Heart className={`w-4 h-4 ${post.liked_by_me ? 'fill-current' : ''}`} />
-                      <span>{post.likes_count} 赞</span>
+                      <span>{post.likes_count} {t('forumLikesUnit')}</span>
                     </button>
-                    <span className="flex items-center gap-1.5"><MessageSquare className="w-4 h-4" /><span>{post.comments.length} 评论</span></span>
+                    <span className="flex items-center gap-1.5"><MessageSquare className="w-4 h-4" /><span>{post.comments.length} {t('forumCommentsUnit')}</span></span>
                   </div>
                   <span className={`inline-flex items-center gap-1 text-[11px] ${isViewed ? 'text-teal-600 font-medium' : 'text-slate-400'}`}>
                     <Eye className="w-3.5 h-3.5" />
@@ -157,7 +157,7 @@ export default function ForumView({
                         {c.user_name}
                       </button>
                       <span className="font-bold text-slate-800">：</span>
-                      <span className="text-slate-600">{c.content}</span>
+                      <span className="text-slate-600">{td(c.content)}</span>
                     </div>
                   ))}
                   <CommentBox onSubmit={(txt) => onAddComment(post.id, txt)} />
@@ -199,7 +199,7 @@ export default function ForumView({
           ) : (
             <>
               <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
-              <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">立即入驻兼职地陪</Button>
+              <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">{t('forumApplyGuideBtn')}</Button>
             </>
           )}
         </div>
@@ -209,6 +209,7 @@ export default function ForumView({
 }
 
 function CommentBox({ onSubmit }) {
+  const { t, td } = useTranslation();
   const [text, setText] = useState('');
   return (
     <form
@@ -227,7 +228,7 @@ function CommentBox({ onSubmit }) {
         placeholder="写下评论或向地陪提问..."
         className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-teal-500"
       />
-      <Button type="submit" size="sm">发送</Button>
+      <Button type="submit" size="sm">{t('forumSendBtn')}</Button>
     </form>
   );
 }

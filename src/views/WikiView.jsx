@@ -5,7 +5,7 @@ import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 
 export default function WikiView({ destinations, guides, onExploreCityGuides }) {
-  const { t, td } = useTranslation();
+  const { t, td, locale: activeLocale } = useTranslation();
 
   return (
     <section className="space-y-6">
@@ -22,12 +22,12 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
             <div key={dest.id} className="bg-white rounded-3xl overflow-hidden border border-teal-100 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="relative h-56">
-                  <img src={dest.cover_url} alt={dest.city} className="w-full h-full object-cover" />
+                  <img src={dest.cover_url} alt={td(dest.city)} className="w-full h-full object-cover" />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-900/80 via-slate-900/20 to-transparent flex flex-col justify-end p-6 text-white">
-                    <span className="text-xs font-medium text-teal-300">{dest.country}</span>
+                    <span className="text-xs font-medium text-teal-300">{td(dest.country)}</span>
                     <div className="flex items-baseline gap-2">
-                      <h3 className="text-2xl font-bold">{dest.city}</h3>
-                      <span className="text-sm text-slate-300">{dest.english_name}</span>
+                      <h3 className="text-2xl font-bold">{td(dest.city)}</h3>
+                      {activeLocale !== 'en' && <span className="text-sm text-slate-300">{dest.english_name}</span>}
                     </div>
                   </div>
                 </div>
@@ -41,26 +41,26 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
                       </span>
                       <div className="flex gap-1">
                         {dest.best_months.map((m) => (
-                          <span key={m} className="px-2 py-0.5 rounded-md bg-teal-500 text-white text-[10px] font-bold">{m}</span>
+                          <span key={m} className="px-2 py-0.5 rounded-md bg-teal-500 text-white text-[10px] font-bold">{td(m)}</span>
                         ))}
                       </div>
                     </div>
-                    <p className="text-xs text-emerald-900/80 leading-relaxed">{dest.season_summary}</p>
+                    <p className="text-xs text-emerald-900/80 leading-relaxed">{td(dest.season_summary)}</p>
                   </div>
 
                   <div>
                     <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                       <Sparkles className="w-4 h-4 text-sky-500" />
-                      <span>当地特色节日与盛典日历</span>
+                      <span>{t('festivalsTitle')}</span>
                     </h4>
                     <div className="space-y-2">
                       {dest.festivals.map((fest) => (
-                        <div key={fest.name} className="flex items-start justify-between gap-3 p-3 rounded-xl bg-sky-50/60 border border-sky-100 text-xs">
+                        <div key={td(fest.name)} className="flex items-start justify-between gap-3 p-3 rounded-xl bg-sky-50/60 border border-sky-100 text-xs">
                           <div>
-                            <div className="font-bold text-slate-800">{fest.name}</div>
-                            <div className="text-slate-500 mt-0.5">{fest.highlight}</div>
+                            <div className="font-bold text-slate-800">{td(fest.name)}</div>
+                            <div className="text-slate-500 mt-0.5">{td(fest.highlight)}</div>
                           </div>
-                          <Badge tone="sky" className="shrink-0">{fest.date}</Badge>
+                          <Badge tone="sky" className="shrink-0">{td(fest.date)}</Badge>
                         </div>
                       ))}
                     </div>
@@ -68,17 +68,17 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
 
                   <div>
                     <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">{t('tipsTitle')}</h4>
-                    <p className="text-xs text-slate-600 leading-relaxed">{dest.essential_tips}</p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{td(dest.essential_tips)}</p>
                   </div>
                 </div>
               </div>
 
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
                 <div className="text-xs text-slate-600">
-                  当地认证地陪：<strong className="text-teal-700 ml-1">{localCount} 位在线</strong>
+                  {t('wikiLocalGuidesPrefix')}<strong className="text-teal-700 ml-1">{localCount} 位在线</strong>
                 </div>
                 <Button onClick={() => onExploreCityGuides(dest.city)}>
-                  <span>查看 {dest.city} 地陪</span>
+                  <span>{t('btnViewCityGuides', { city: td(dest.city) })}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </Button>
               </div>
