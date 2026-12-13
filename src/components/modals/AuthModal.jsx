@@ -227,6 +227,15 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           onChange={(e) => setPassword(e.target.value)}
           placeholder={t('authPasswordPlaceholder')}
         />
+              <div className="flex justify-end mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-forgot-password', { detail: { email: typeof email === 'string' ? email : '' } }))}
+                  className="text-xs font-medium text-emerald-600 hover:text-emerald-700 hover:underline transition-colors"
+                >
+                  忘记密码？
+                </button>
+              </div>
 
         {authMode === 'login' && role === 'guide' && (
           <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-1.5">

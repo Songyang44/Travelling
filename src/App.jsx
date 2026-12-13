@@ -33,6 +33,11 @@ import { PostForumModal, OrdersEscrowModal, SupabaseInspectorDrawer } from './co
 import AuthModal from './components/modals/AuthModal';
 import DirectChatModal from './components/modals/DirectChatModal';
 
+import GuideVerificationModal from './components/modals/GuideVerificationModal';
+import AdminReviewModal from './components/modals/AdminReviewModal';
+
+import PasswordRecoveryListener from './components/auth/PasswordRecoveryListener';
+
 function AppContent() {
   const { t } = useTranslation();
 
@@ -91,6 +96,7 @@ function AppContent() {
   const [directChatTarget, setDirectChatTarget] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showBecomeGuideModal, setShowBecomeGuideModal] = useState(false);
+  const [showAdminReviewModal, setShowAdminReviewModal] = useState(false);
   const [showPostBountyModal, setShowPostBountyModal] = useState(false);
   const [showPostForumModal, setShowPostForumModal] = useState(false);
   const [showOrdersModal, setShowOrdersModal] = useState(false);
@@ -419,7 +425,7 @@ function AppContent() {
       )}
 
       {showBecomeGuideModal && (
-        <BecomeGuideModal
+        <GuideVerificationModal onSubmitted={() => notify(t('kycSubmittedTitle'), 'success')}
           user={user}
           onRequireLogin={() => {
             setShowBecomeGuideModal(false);
@@ -499,7 +505,27 @@ function AppContent() {
           onClose={() => setDirectChatTarget(null)}
         />
       )}
-    </div>
+    
+{/* === TRIPPAL_KYC_ADMIN_START === */}
+        {((null && (null.role === 'admin' || String(null.email || '').toLowerCase().includes('admin'))) || !import.meta.env.VITE_SUPABASE_URL) && (
+          <button
+            onClick={() => setShowAdminReviewModal(true)}
+            className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-slate-900 hover:bg-teal-700 text-white text-xs font-semibold shadow-xl border border-teal-400/30 transition"
+            title={t('adminWorkbenchTitle')}
+          >
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+            <span>{t('adminFloatBtn')}</span>
+          </button>
+        )}
+        {showAdminReviewModal && (
+          <AdminReviewModal
+            onGuideApproved={(g) => setGuides((prev) => [g, ...prev])}
+            notify={notify}
+            onClose={() => setShowAdminReviewModal(false)}
+          />
+        )}
+        {/* === TRIPPAL_KYC_ADMIN_END === */}
+      </div>
   );
 }
 
@@ -507,6 +533,7 @@ export default function App() {
   return (
     <LanguageProvider>
       <AppContent />
+          <PasswordRecoveryListener />
     </LanguageProvider>
   );
 }
