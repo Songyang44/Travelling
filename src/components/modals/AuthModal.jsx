@@ -8,6 +8,7 @@ import { InputField, SelectField } from '../ui/FormField';
 
 import { useTranslation } from '../../i18n/LanguageContext';
 
+import AdminLoginTrigger from '../auth/AdminLoginTrigger';
 export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClose }) {
   const { t, td } = useTranslation();
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
@@ -227,7 +228,8 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           onChange={(e) => setPassword(e.target.value)}
           placeholder={t('authPasswordPlaceholder')}
         />
-              <div className="flex justify-end mt-1.5">
+              <div className="flex items-center justify-between gap-2 mt-1.5">
+                <AdminLoginTrigger lang={typeof lang !== 'undefined' ? lang : typeof language !== 'undefined' ? language : typeof isEn !== 'undefined' ? (isEn ? 'en' : 'zh') : undefined} />
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('open-forgot-password', { detail: { email: typeof email === 'string' ? email : '' } }))}

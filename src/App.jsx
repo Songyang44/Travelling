@@ -38,6 +38,8 @@ import AdminReviewModal from './components/modals/AdminReviewModal';
 
 import PasswordRecoveryListener from './components/auth/PasswordRecoveryListener';
 
+import AdminAuthManager from './components/auth/AdminAuthManager';
+import AdminOnly from './components/auth/AdminOnly';
 function AppContent() {
   const { t } = useTranslation();
 
@@ -508,14 +510,14 @@ function AppContent() {
     
 {/* === TRIPPAL_KYC_ADMIN_START === */}
         {((null && (null.role === 'admin' || String(null.email || '').toLowerCase().includes('admin'))) || !import.meta.env.VITE_SUPABASE_URL) && (
-          <button
+          <AdminOnly><button
             onClick={() => setShowAdminReviewModal(true)}
             className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-slate-900 hover:bg-teal-700 text-white text-xs font-semibold shadow-xl border border-teal-400/30 transition"
             title={t('adminWorkbenchTitle')}
           >
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
             <span>{t('adminFloatBtn')}</span>
-          </button>
+          </button></AdminOnly>
         )}
         {showAdminReviewModal && (
           <AdminReviewModal
@@ -534,6 +536,7 @@ export default function App() {
     <LanguageProvider>
       <AppContent />
           <PasswordRecoveryListener />
+      <AdminAuthManager />
     </LanguageProvider>
   );
 }
