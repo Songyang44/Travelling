@@ -43,7 +43,7 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
             className="flex-1"
           />
           <span className="text-xs text-slate-500 shrink-0">
-            匹配悬赏：<strong className="text-teal-700">{filteredBounties.length}</strong> 条
+            {t('bountyMatchPrefix')}<strong className="text-teal-700">{filteredBounties.length}</strong> {t('bountyMatchUnit') ? ' ' + t('bountyMatchUnit') : ''}
           </span>
         </div>
       </div>
@@ -51,8 +51,8 @@ export default function BountiesView({ bounties, onOpenPostBounty, onOpenBidModa
       {filteredBounties.length === 0 ? (
         <div className="bg-white rounded-3xl p-12 text-center border border-teal-100">
           <Search className="w-10 h-10 text-teal-300 mx-auto mb-3" />
-          <p className="text-slate-600 font-medium mb-3">未找到包含“{keyword}”的悬赏帖子</p>
-          <Button variant="soft" onClick={() => setKeyword('')}>清空搜索词</Button>
+          <p className="text-slate-600 font-medium mb-3">{keyword && String(keyword).trim() ? t('bountyNoMatch', { query: keyword }) : t('emptyBountiesTitle')}</p>
+          <Button variant="soft" onClick={() => setKeyword('')}>{t('btnClearSearch')}</Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

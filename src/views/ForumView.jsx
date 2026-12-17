@@ -36,7 +36,7 @@ export default function ForumView({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="font-bold text-lg text-slate-900">{t('forumTitle')}</h2>
-              <p className="text-xs text-slate-500 mt-0.5">点击作者或评论者名字可进入 TA 的主页并私聊</p>
+              <p className="text-xs text-slate-500 mt-0.5">{t('forumSubtitleClickProfile')}</p>
             </div>
             <Button onClick={onOpenPostModal} className="shrink-0">
               <Plus className="w-4 h-4" />
@@ -55,8 +55,8 @@ export default function ForumView({
         {filteredPosts.length === 0 ? (
           <div className="bg-white rounded-3xl p-12 text-center border border-teal-100">
             <Search className="w-10 h-10 text-teal-300 mx-auto mb-3" />
-            <p className="text-slate-600 font-medium mb-3">没有找到包含“{keyword}”的社区帖子</p>
-            <Button variant="soft" onClick={() => setKeyword('')}>清空搜索词</Button>
+            <p className="text-slate-600 font-medium mb-3">{keyword && String(keyword).trim() ? t('forumNoMatch', { query: keyword }) : t('emptyPostsTitle')}</p>
+            <Button variant="soft" onClick={() => setKeyword('')}>{t('btnClearSearch')}</Button>
           </div>
         ) : (
           filteredPosts.map((post) => {
@@ -172,7 +172,7 @@ export default function ForumView({
         <div className="bg-white rounded-3xl p-6 border border-teal-100 shadow-sm">
           <h3 className="font-bold text-sm text-slate-900 mb-3 flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-teal-500" />
-            <span>热门旅行话题（点击快速搜索）</span>
+            <span>{t('forumHotTopicsClickSearch')}</span>
           </h3>
           <div className="flex flex-wrap gap-2">
             {['奥克兰', '京都', '日落', '避坑', '私藏路线'].map((tag) => (
@@ -198,7 +198,7 @@ export default function ForumView({
             </>
           ) : (
             <>
-              <p className="text-xs text-slate-600 leading-relaxed mb-4">认证地陪发布的本地攻略会自动挂载“预约带玩”入口，直接转化订单。</p>
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">{t('forumContentCardShortDesc')}</p>
               <Button variant="secondary" onClick={onOpenBecomeGuide} className="w-full">{t('forumApplyGuideBtn')}</Button>
             </>
           )}

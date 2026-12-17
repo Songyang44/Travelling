@@ -98,6 +98,14 @@ function AppContent() {
   const [directChatTarget, setDirectChatTarget] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showBecomeGuideModal, setShowBecomeGuideModal] = useState(false);
+  const handleOpenBecomeGuide = () => {
+    if (!user) {
+      notify(t('loginRequiredForGuide'), 'warning');
+      setShowAuthModal(true);
+      return;
+    }
+    setShowBecomeGuideModal(true);
+  };
   const [showAdminReviewModal, setShowAdminReviewModal] = useState(false);
   const [showPostBountyModal, setShowPostBountyModal] = useState(false);
   const [showPostForumModal, setShowPostForumModal] = useState(false);
@@ -205,7 +213,7 @@ function AppContent() {
     onAvatarClick: handleAvatarClick,
     onOpenSupabase: () => setShowSupabaseDrawer(true),
     onOpenOrders: () => setShowOrdersModal(true),
-    onOpenBecomeGuide: () => setShowBecomeGuideModal(true),
+    onOpenBecomeGuide: handleOpenBecomeGuide,
     onNotify: notify
   };
 
@@ -255,7 +263,7 @@ function AppContent() {
             setActiveTab={setActiveTab}
             collapsed={sidebarCollapsed}
             setCollapsed={setSidebarCollapsed}
-            onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+            onOpenBecomeGuide={handleOpenBecomeGuide}
             onGoToProfile={() => setActiveTab('profile')}
           />
         )}
@@ -310,7 +318,7 @@ function AppContent() {
                     onAddComment={addPostComment}
                     onSelectGuide={handleSelectGuide}
                     onOpenUserProfile={handleOpenUserProfile}
-                    onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onOpenBecomeGuide={handleOpenBecomeGuide}
                     onGoToProfile={() => setActiveTab('profile')}
                   />
                 )}
@@ -343,7 +351,7 @@ function AppContent() {
                     onStartDirectChat={handleStartDirectChat}
                     onOpenUserProfile={handleOpenUserProfile}
                     onGoToForum={() => setActiveTab('forum')}
-                    onOpenBecomeGuide={() => setShowBecomeGuideModal(true)}
+                    onOpenBecomeGuide={handleOpenBecomeGuide}
                     onBindBankCard={bindBankCard}
                     onWithdraw={withdrawBalance}
                     onUpdateProfile={(updates) => updateUserProfile(updates, syncUpdatedGuide)}

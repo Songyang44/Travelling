@@ -75,7 +75,7 @@ export default function WikiView({ destinations, guides, onExploreCityGuides }) 
 
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
                 <div className="text-xs text-slate-600">
-                  {t('wikiLocalGuidesPrefix')}<strong className="text-teal-700 ml-1">{localCount} 位在线</strong>
+                  {t('wikiLocalGuidesPrefix')}<strong className="text-teal-700 ml-1">{t('wikiOnlineCount', { count: localCount })}</strong>
                 </div>
                 <Button onClick={() => onExploreCityGuides(dest.city)}>
                   <span>{t('btnViewCityGuides', { city: td(dest.city) })}</span>

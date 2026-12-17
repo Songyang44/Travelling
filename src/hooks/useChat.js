@@ -215,17 +215,7 @@ export function useChat(user, activeChatPeerId, notify) {
       // 与真实注册用户聊天时，100% 走真实双向实时通讯！
       if (!isSupabaseConfigured || isDemoPeerId(peerId)) {
         const peerName = targetPeer.full_name || targetPeer.name || '对方';
-        setTimeout(() => {
-          appendMessage(peerId, {
-            id: `demo-reply-${Date.now()}`,
-            sender_id: peerId,
-            sender_name: peerName,
-            receiver_id: String(sender.id),
-            content: `[演示账号自动回复] 你好！我是 ${peerName}，收到你的消息啦。若需体验双人真实实时聊天，请用两个浏览器窗口分别注册/登录真实账号互发消息~`,
-            created_at: new Date().toISOString(),
-            is_read: true
-          });
-        }, 650);
+        /* 已移除模拟自动回复：仅使用真实双人实时消息 */
       }
     },
     [user, appendMessage, upsertRealtimeContact]

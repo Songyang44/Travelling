@@ -41,7 +41,7 @@ const LIVENESS_POSES = [
   { id: 'thumbs_up', key: 'kycPoseThumbsUp' }
 ];
 
-export default function GuideVerificationModal({ currentUser, onClose, onSubmitted, onSubmit }) {
+export default function GuideVerificationModal({ currentUser, onClose, onSubmitted, onSubmit, onRequireLogin }) {
   const { t, td } = useTranslation();
 
   // 步骤：1 基础资料与收款卡 | 2 官方身份证明与语言资质 | 3 真人验证 | 4 已提交待审核
@@ -346,7 +346,7 @@ export default function GuideVerificationModal({ currentUser, onClose, onSubmitt
             </button>
           </div>
 
-          {step <= 3 && !existingApp && (
+          {currentUser && step <= 3 && !existingApp && (
             <div className="grid grid-cols-3 gap-2 mt-4">
               {[
                 { num: 1, label: t('kycStep1Title') },
@@ -381,7 +381,24 @@ export default function GuideVerificationModal({ currentUser, onClose, onSubmitt
 
         {/* 主体区域 */}
         <div className="p-5 sm:p-7 space-y-5 flex-1">
-          {checkingExisting ? (
+          {!currentUser ? (
+            <div className="py-10 text-center space-y-4">
+              <div className="w-16 h-16 rounded-2xl bg-teal-50 border border-teal-200 text-teal-600 flex items-center justify-center mx-auto">
+                <Lock className="w-8 h-8" />
+              </div>
+              <h4 className="text-lg font-bold text-slate-900">{t('kycLoginGateTitle')}</h4>
+              <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                {t('kycLoginGateDesc')}
+              </p>
+              <button
+                type="button"
+                onClick={() => (typeof onRequireLogin === 'function' ? onRequireLogin() : onClose())}
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-sky-500 hover:from-teal-600 hover:to-sky-600 text-white text-xs font-semibold shadow-md transition"
+              >
+                {t('kycGoLoginBtn')}
+              </button>
+            </div>
+          ) : checkingExisting ? (
             <div className="py-12 text-center text-xs text-slate-400">{t('kycCheckingStatus')}</div>
           ) : existingApp && existingApp.status === 'pending_review' && step !== 4 ? (
             /* 已有审核中申请状态卡片 */
@@ -923,7 +940,7 @@ export default function GuideVerificationModal({ currentUser, onClose, onSubmitt
         </div>
 
         {/* 底部步骤导航按钮 */}
-        {!checkingExisting && (!existingApp || existingApp.status === 'rejected') && step <= 3 && (
+        {currentUser && !checkingExisting && (!existingApp || existingApp.status === 'rejected') && step <= 3 && (
           <div className="sticky bottom-0 bg-white/95 backdrop-blur-md px-5 sm:px-7 py-4 border-t border-slate-100 flex items-center justify-between gap-3">
             {step > 1 ? (
               <button

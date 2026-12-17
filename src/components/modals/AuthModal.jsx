@@ -14,8 +14,8 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [role, setRole] = useState('traveler'); // 'traveler' | 'guide'
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('traveler@travelcompanion.demo');
-  const [password, setPassword] = useState('123456');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [guideCode, setGuideCode] = useState('');
   const [city, setCity] = useState('奥克兰');
   const [submitting, setSubmitting] = useState(false);
@@ -217,7 +217,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
           required
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          placeholder="请输入邮箱账号"
+          placeholder={t('authEmailAccountPlaceholder')}
         />
 
         <InputField
@@ -234,9 +234,7 @@ export default function AuthModal({ onLogin, onRegister, onFinishRegister, onClo
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('open-forgot-password', { detail: { email: typeof email === 'string' ? email : '' } }))}
                   className="text-xs font-medium text-emerald-600 hover:text-emerald-700 hover:underline transition-colors"
-                >
-                  忘记密码？
-                </button>
+                >{t('authForgotPwd')}</button>
               </div>
 
         {authMode === 'login' && role === 'guide' && (
